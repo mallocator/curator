@@ -35,7 +35,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
      `watched, not archived: deleted …`, `curator_actions_total{action="movie_deleted"}`). Kept: movies tagged
-     `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 8), movies Radarr doesn't
+     `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 7), movies Radarr doesn't
      manage (the archive), other users' folders, and a movie that is playing when it comes due. Movies are matched by
      TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title and year. Queued movies
      count as watched for the upgrade search. The watched poll includes movies then.
@@ -71,7 +71,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    are gone are removed from qBittorrent. It checks each torrent's own save path, skips categories managed by
    Sonarr/Radarr, and refuses to run if the downloads share looks unmounted or if more than `SWEEP_MAX_REMOVE`
    torrents, and over half of them, look deleted at once.
-8. **Movies into the archive**: a Radarr movie tagged `MOVIE_ARCHIVE_TAG` (default `archive`), or marked as favourite
+7. **Movies into the archive**: a Radarr movie tagged `MOVIE_ARCHIVE_TAG` (default `archive`), or marked as favourite
    (♥) in Jellyfin by one of `JELLYFIN_ARCHIVE_USERS`, is copied with its
    subtitles into `MOVIE_ARCHIVE_DIR` (one flat folder), then deleted in Radarr with its download files and an import
    exclusion. Archive name: `Title (Year) [Label]…` with labels for the edition and a dubbed language (neither English
@@ -81,7 +81,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    Reckoning`). Another version of a film already in the archive is merged into one Jellyfin item once Jellyfin has
    scanned it (`/Videos/MergeVersions`; Jellyfin groups versions by itself only in per-movie folders). A file of the
    same name but different size stops it (nothing is overwritten). Checked every `CHECK_INTERVAL`.
-7. **Download health** (with the sweep): Sonarr/Radarr downloads that will never import are removed from qBittorrent
+8. **Download health** (with the sweep): Sonarr/Radarr downloads that will never import are removed from qBittorrent
    through the app's queue, blocklisted, and searched again: fakes (an executable or archive instead of a video,
    nothing importable), torrents without any data for `STALL_TIMEOUT`, and torrents stopped before they finished
    (`stoppedDL`, `pausedDL`) without data for `STOPPED_TIMEOUT`. A torrent tagged `keep` in qBittorrent is never
@@ -91,12 +91,12 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    or movie is rescanned so the app picks up the file, and the queue entry is dropped without searching again.
    Not for fakes that only look like that: a torrent whose output path is an executable/archive, or that completed
    with 0 bytes because qBittorrent skipped its only (excluded) file, is rejected and blocklisted (v2.15.1).
-8. **Seerr orphans** (daily, `SEERR_RECONCILE_INTERVAL`): Seerr TV records stuck in "processing" whose series is no
+9. **Seerr orphans** (daily, `SEERR_RECONCILE_INTERVAL`): Seerr TV records stuck in "processing" whose series is no
    longer in Sonarr (by TVDB and TMDB ID), with no request and nothing available, are reset (`DELETE /api/v1/media/<id>`;
    files untouched). Seerr's own scan skips records created from TMDB alone, which otherwise stay processing forever and
    block requests for new seasons. Skipped when Sonarr reports no series; at most 50 resets per run.
 
-9. **Upgrade search** (every `UPGRADE_INTERVAL`): Sonarr and Radarr only see new releases through RSS, and the sources
+10. **Upgrade search** (every `UPGRADE_INTERVAL`): Sonarr and Radarr only see new releases through RSS, and the sources
    with the best ones (aggregators) have none. curator searches for episodes aired and movies added/available within
    `UPGRADE_WINDOW` that are missing or below their profile's cutoff (format score or quality), and for older missing
    ones daily: every 30 min for the first 6 h, hourly until 2 days, then every 6 h. It grabs the app's first approved
@@ -104,13 +104,13 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
    Jellyfin played movies) and files playing in Jellyfin/Plex are skipped; at most `UPGRADE_MAX_SEARCHES` per run.
-10. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
+11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
    its grab marked failed, so the app blocklists it and searches again. Each release group's measured MB/min (last 20
    files) is kept; the upgrade search passes over approved releases of groups whose median stays under
    `IMPORT_MIN_MB_PER_MIN` when the app approved another release too.
 
-11. **Better versions through Seerr** (every `SEERR_UPGRADE_INTERVAL`): a movie already in the library shows as
+12. **Better versions through Seerr** (every `SEERR_UPGRADE_INTERVAL`): a movie already in the library shows as
    available in Seerr (and Moonfin etc.), so it can't be requested again. Reporting a **Video** issue on it (any text)
    asks for a better version: curator puts the movie (back) into Radarr unmonitored with `SEERR_UPGRADE_PROFILE`, the
    archive tag and the reporter's user tag (lifting the import exclusion of an archived film), searches, and grabs the
@@ -221,12 +221,17 @@ access; it does not contain a compromise of the importer itself or of the Docker
 - `GET /pending`: the queue. `GET /healthz`: liveness.
 - `GET /metrics`: Prometheus metrics. Counters since start: `curator_watched_total{source}`,
   `curator_actions_total{action}` (episode_deleted, episode_archived, file_deleted, file_archived, movie_archived,
-  torrent_swept, download_rejected with `reason` stalled/unusable, routed, tagged, seerr_reset), `curator_freed_bytes_total`.
+  movie_deleted, kept_not_owner, torrent_swept, download_rejected with `reason` stalled/unusable, download_rescanned
+  with `reason` moved, upgrade_grabbed with `reason` new/upgrade/fallback, import_mislabeled, routed, tagged,
+  seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up), `curator_freed_bytes_total`,
+  `curator_upgrade_searches_total{app}`, `curator_watched_poll_held_total`, `curator_watched_poll_stale_total`.
   Gauges refreshed every `STATS_INTERVAL` from the services curator already uses: `curator_pending_items`,
   `curator_qbittorrent_torrents{state}`, `curator_qbittorrent_speed_bytes{direction}`,
   `curator_arr_queue_items{app,state}`, `curator_arr_missing{app}`, `curator_arr_library_bytes{app}`,
   `curator_arr_library_files{app}`, `curator_streams{server,kind}` (Plex/Jellyfin sessions: direct, transcode_hw,
-  transcode_sw) and `curator_stats_last_success_timestamp_seconds{source}`.
+  transcode_sw) and `curator_stats_last_success_timestamp_seconds{source}`. Gauges set by the upgrade search and
+  import checks: `curator_upgrade_candidates{state}` (tracked, due), `curator_recent_import_mb_per_minute{app,item,group}`,
+  `curator_recent_imports_below_floor{app}`, `curator_group_mb_per_minute{group}`.
 
 ## Development
 
