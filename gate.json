@@ -1,4 +1,4 @@
 {
-  "preCommit": ["golangci-lint run"],
+  "preCommit": ["golangci-lint run", "jscpd"],
   "prePush": ["go test -race ./..."]
 }

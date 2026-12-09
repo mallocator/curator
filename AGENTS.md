@@ -5,6 +5,8 @@ every setting). Runs as the image `mallox/curator` on the owner's NAS; the stack
 
 ## Commands
 - Check (the hook runs it on commit, CI on every Go change): `golangci-lint run`. Fix formatting: `golangci-lint fmt`.
+- Duplication (the hook runs it on commit, not CI): `jscpd` (`brew install jscpd`), `threshold` in .jscpd.json at
+  today's percentage; lower it when you remove copies, never raise it.
 - Full suite (hook on push, CI): `go test -race ./...`. One test: `go test -run TestName ./...`.
 - Image: `docker build -t curator .`, then `docker run` it and `docker exec <container> /app/curator healthcheck`.
 - Release: push a `vX.Y.Z` tag; CI tests, builds binaries and the multi-platform image with the tag as the version.
