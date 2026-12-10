@@ -66,7 +66,7 @@ type Config struct {
 	SimklClientID         string
 	SimklTokenFile        string
 	SimklInterval         time.Duration // 0 disables the Simkl sync
-	SimklRulesFile        string        // movies the cinema/collection rules handled (each rule acts once per movie)
+	SimklRulesFile        string        // movies the collection rule handled (it acts once per movie)
 	SeerrURL              string
 	SeerrAPIKey           string
 	SeerrUserID           int           // Seerr user the blocklist entries are attributed to

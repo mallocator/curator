@@ -211,6 +211,26 @@ func TestSimklSyncDryRun(t *testing.T) {
 	}
 }
 
+func TestSimklSyncRetriesWhenAServiceFails(t *testing.T) {
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(failing.Close)
+	for name, breakIt := range map[string]func(a *App){
+		"managedMedia":    func(a *App) { a.Sonarr = NewSonarr(failing.URL, "k") },
+		"Seerr Blocklist": func(a *App) { a.Seerr = NewSeerr(failing.URL, "k", 1) },
+	} {
+		a, _, fsvc, _ := simklApp(t, time.Now())
+		breakIt(a)
+		if a.SimklSync() {
+			t.Errorf("%s failing: SimklSync returned true, want false (retry soon)", name)
+		}
+		if len(fsvc.posted)+len(fsvc.deleted)+len(fsvc.exclusions)+len(fsvc.moviePuts) != 0 {
+			t.Errorf("%s failing: sync changed things: %v %v %v %v", name, fsvc.posted, fsvc.deleted, fsvc.exclusions, fsvc.moviePuts)
+		}
+	}
+}
+
 func TestSimklMissingTokenFile(t *testing.T) {
 	a, fsimkl, fsvc, tokenFile := simklApp(t, time.Now())
 	os.Remove(tokenFile)

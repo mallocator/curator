@@ -256,9 +256,38 @@ func (a *App) SimklSync() bool {
 		log.Printf("Simkl: %v", err)
 		return false
 	}
-	hide := map[mediaKey]string{}
-	want := map[mediaKey]bool{}
-	requestable := map[mediaKey]bool{} // completed movies and non-dropped shows must not retain legacy blocks
+	lists := sortSimklItems(all)
+	managed, radarrMovies, err := a.managedMedia()
+	if err != nil {
+		log.Printf("Simkl: %v (retrying soon)", err)
+		return false
+	}
+	current, err := a.Seerr.Blocklist()
+	if err != nil {
+		log.Printf("Simkl: %v (retrying soon)", err)
+		return false
+	}
+	added, removed := a.syncSeerrBlocklist(lists, current, managed)
+	haveCopy, mem, excluded := a.excludeOwnedMovies(lists.want, radarrMovies)
+	unmonitored := a.unmonitorOwnedMovies(radarrMovies, haveCopy, mem)
+	mem.save()
+	if added+removed+unmonitored+excluded > 0 || a.Config.Debug {
+		log.Printf("Simkl: %d titles to hide; blocklisted %d, unblocked %d, excluded %d, unmonitored %d", len(lists.hide), added, removed, excluded, unmonitored)
+	}
+	return true
+}
+
+// simklLists is what the Simkl lists ask for: titles to hide (with their names), wanted movies, and titles that must
+// stay requestable (completed movies and non-dropped shows must not retain legacy blocks).
+type simklLists struct {
+	hide        map[mediaKey]string
+	want        map[mediaKey]bool
+	requestable map[mediaKey]bool
+}
+
+// sortSimklItems sorts the Simkl items into hide, want and requestable; items without a TMDB ID are skipped.
+func sortSimklItems(all *simklAll) simklLists {
+	l := simklLists{hide: map[mediaKey]string{}, want: map[mediaKey]bool{}, requestable: map[mediaKey]bool{}}
 	for _, it := range all.Movies {
 		if it.Movie == nil {
 			continue
@@ -270,12 +299,12 @@ func (a *App) SimklSync() bool {
 		k := mediaKey{"movie", int(id)}
 		switch {
 		case hideMovies[it.Status]:
-			hide[k] = it.Movie.Title
+			l.hide[k] = it.Movie.Title
 		case it.Status == "completed":
-			requestable[k] = true
+			l.requestable[k] = true
 		case wantMovies[it.Status]:
-			want[k] = true
-			requestable[k] = true
+			l.want[k] = true
+			l.requestable[k] = true
 		}
 	}
 	for _, it := range append(all.Shows, all.Anime...) {
@@ -287,25 +316,18 @@ func (a *App) SimklSync() bool {
 			continue
 		}
 		if k := (mediaKey{"tv", int(id)}); hideShows[it.Status] {
-			hide[k] = it.Show.Title
+			l.hide[k] = it.Show.Title
 		} else {
-			requestable[k] = true
+			l.requestable[k] = true
 		}
 	}
+	return l
+}
 
-	managed, radarrMovies, err := a.managedMedia()
-	if err != nil {
-		log.Printf("Simkl: %v (retrying soon)", err)
-		return false
-	}
-	current, err := a.Seerr.Blocklist()
-	if err != nil {
-		log.Printf("Simkl: %v (retrying soon)", err)
-		return false
-	}
-
-	added, removed, unmonitored, excluded := 0, 0, 0, 0
-	for k, title := range hide {
+// syncSeerrBlocklist blocklists the titles to hide that Sonarr/Radarr don't manage and takes requestable titles off
+// the blocklist. It returns how many it added and removed.
+func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]bool) (added, removed int) {
+	for k, title := range l.hide {
 		if current[k] || managed[k] {
 			continue
 		}
@@ -319,7 +341,7 @@ func (a *App) SimklSync() bool {
 		}
 		added++
 	}
-	for k := range requestable {
+	for k := range l.requestable {
 		if !current[k] {
 			continue
 		}
@@ -333,9 +355,15 @@ func (a *App) SimklSync() bool {
 		}
 		removed++
 	}
-	// collection rule: wanted movies that are already in the library (Plex's curated sections, or Seerr's view of Jellyfin)
-	haveCopy := map[int]bool{}
-	mem := loadRuleMemory("", nil, nil)
+	return added, removed
+}
+
+// excludeOwnedMovies applies the collection rule's first half: wanted movies that are already in the library (Plex's
+// curated sections, or Seerr's view of Jellyfin) get a Radarr exclusion, once per movie. It returns the movies known
+// to be in the collection, the rule memory and how many it excluded.
+func (a *App) excludeOwnedMovies(want map[mediaKey]bool, radarrMovies []map[string]any) (haveCopy map[int]bool, mem *ruleMemory, excluded int) {
+	haveCopy = map[int]bool{}
+	mem = loadRuleMemory("", nil, nil)
 	if a.Plex != nil {
 		owned, err := a.Plex.CollectionMovies()
 		if err != nil {
@@ -345,50 +373,55 @@ func (a *App) SimklSync() bool {
 			haveCopy[id] = true
 		}
 	}
-	if a.Radarr != nil {
-		var excl []map[string]any
-		if err := a.Radarr.do("GET", "/api/v3/exclusions", nil, &excl); err != nil {
-			log.Printf("Simkl: radarr exclusions: %v", err)
-		}
-		isExcluded := map[int]bool{}
-		for _, e := range excl {
-			if id := toInts([]any{e["tmdbId"]}); len(id) == 1 {
-				isExcluded[id[0]] = true
-			}
-		}
-		mem = loadRuleMemory(a.Config.SimklRulesFile, radarrMovies, isExcluded)
-		for k := range want {
-			avail, title, year, err := a.Seerr.MovieAvailable(k.TMDB)
-			if err != nil || (!avail && !haveCopy[k.TMDB]) {
-				continue
-			}
-			haveCopy[k.TMDB] = true
-			if isExcluded[k.TMDB] || mem.Excluded[k.TMDB] != "" {
-				continue // excluded already, or the owner removed the exclusion: leave it
-			}
-			if a.Config.DryRun {
-				log.Printf("[dry run] Simkl: would exclude %q in Radarr (already in the collection)", title)
-				continue
-			}
-			if err := a.Radarr.do("POST", "/api/v3/exclusions", map[string]any{"tmdbId": k.TMDB, "movieTitle": title, "movieYear": year}, nil); err != nil {
-				log.Printf("Simkl: exclude %q: %v", title, err)
-				continue
-			}
-			log.Printf("Simkl: excluded %q in Radarr (on the watchlist, but already in the collection)", title)
-			mem.markExcluded(k.TMDB, "collection")
-			excluded++
+	if a.Radarr == nil {
+		return haveCopy, mem, 0
+	}
+	var excl []map[string]any
+	if err := a.Radarr.do("GET", "/api/v3/exclusions", nil, &excl); err != nil {
+		log.Printf("Simkl: radarr exclusions: %v", err)
+	}
+	isExcluded := map[int]bool{}
+	for _, e := range excl {
+		if id := toInts([]any{e["tmdbId"]}); len(id) == 1 {
+			isExcluded[id[0]] = true
 		}
 	}
+	mem = loadRuleMemory(a.Config.SimklRulesFile, radarrMovies, isExcluded)
+	for k := range want {
+		avail, title, year, err := a.Seerr.MovieAvailable(k.TMDB)
+		if err != nil || (!avail && !haveCopy[k.TMDB]) {
+			continue
+		}
+		haveCopy[k.TMDB] = true
+		if isExcluded[k.TMDB] || mem.Excluded[k.TMDB] != "" {
+			continue // excluded already, or the owner removed the exclusion: leave it
+		}
+		if a.Config.DryRun {
+			log.Printf("[dry run] Simkl: would exclude %q in Radarr (already in the collection)", title)
+			continue
+		}
+		if err := a.Radarr.do("POST", "/api/v3/exclusions", map[string]any{"tmdbId": k.TMDB, "movieTitle": title, "movieYear": year}, nil); err != nil {
+			log.Printf("Simkl: exclude %q: %v", title, err)
+			continue
+		}
+		log.Printf("Simkl: excluded %q in Radarr (on the watchlist, but already in the collection)", title)
+		mem.markExcluded(k.TMDB, "collection")
+		excluded++
+	}
+	return haveCopy, mem, excluded
+}
+
+// unmonitorOwnedMovies applies the collection rule's second half: monitored Radarr movies without a file that are
+// already in the collection get unmonitored, once per movie. It returns how many it unmonitored.
+func (a *App) unmonitorOwnedMovies(radarrMovies []map[string]any, haveCopy map[int]bool, mem *ruleMemory) int {
+	const reason = "already in the collection"
+	unmonitored := 0
 	for _, m := range radarrMovies {
 		tmdb := toInts([]any{m["tmdbId"]})
 		if len(tmdb) == 0 || m["monitored"] != true || m["hasFile"] == true || mem.Unmonitored[tmdb[0]] != "" {
 			continue // a movie the rules handled before and the owner monitored again stays monitored
 		}
-		reason := ""
-		switch {
-		case haveCopy[tmdb[0]]:
-			reason = "already in the collection"
-		default:
+		if !haveCopy[tmdb[0]] {
 			continue
 		}
 		title, _ := m["title"].(string)
@@ -406,11 +439,7 @@ func (a *App) SimklSync() bool {
 		mem.markUnmonitored(tmdb[0], reason)
 		unmonitored++
 	}
-	mem.save()
-	if added+removed+unmonitored+excluded > 0 || a.Config.Debug {
-		log.Printf("Simkl: %d titles to hide; blocklisted %d, unblocked %d, excluded %d, unmonitored %d", len(hide), added, removed, excluded, unmonitored)
-	}
-	return true
+	return unmonitored
 }
 
 // managedMedia returns the titles Sonarr/Radarr manage and Radarr's movies (raw, for updates).

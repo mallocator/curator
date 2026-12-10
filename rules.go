@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// ruleMemory remembers which movies the cinema and collection rules already handled, so each rule acts once per
+// ruleMemory remembers which movies the collection rule already handled (exclusions and unmonitors), so it acts once per
 // movie: when the owner re-monitors a movie in Radarr or deletes its exclusion, curator leaves it that way.
 type ruleMemory struct {
 	Unmonitored map[int]string `json:"unmonitored"` // tmdb -> when and why
