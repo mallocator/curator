@@ -47,58 +47,86 @@ func (a *App) apply(it PendingItem) (bool, error) {
 		}
 	}
 	if series == nil {
-		handled, err := a.applyByName(it)
-		if err != nil {
-			return false, err
-		}
-		if !handled {
+		return a.applyByNameElse(it, func() (bool, error) {
 			a.debugf("%s: no rule for this show, keeping", it)
-		}
-		return true, nil
+			return true, nil
+		})
 	}
 	labels, err := a.Sonarr.TagLabels(series.Tags)
 	if err != nil {
 		return false, err
 	}
-	action := ""
-	for _, l := range labels {
-		switch l {
-		case a.Config.ArchiveTag:
-			action = "archive" // archive wins if both tags are set: keeping is the safer choice
-		case a.Config.DeleteTag:
-			if action == "" {
-				action = "delete"
-			}
-		}
-	}
+	action := tagAction(labels, a.Config.DeleteTag, a.Config.ArchiveTag)
 	if action == "" {
-		if handled, err := a.applyByName(it); handled || err != nil {
-			return err == nil, err
-		}
-		log.Printf("%s: no %q or %q tag on %s, keeping", it, a.Config.DeleteTag, a.Config.ArchiveTag, series.Title)
-		return true, nil
+		return a.applyByNameElse(it, func() (bool, error) {
+			log.Printf("%s: no %q or %q tag on %s, keeping", it, a.Config.DeleteTag, a.Config.ArchiveTag, series.Title)
+			return true, nil
+		})
 	}
 
 	ep, err := a.Sonarr.FindEpisode(series.ID, it.Season, it.Episode)
 	if err != nil {
 		return false, err
 	}
+	archiveDst := a.episodeArchiveDst(series)
+	if ep == nil || !ep.HasFile || ep.EpisodeFileID == 0 {
+		return a.applyWithoutSonarrFile(it, series, action, archiveDst)
+	}
+	file, err := a.Sonarr.EpisodeFile(ep.EpisodeFileID)
+	if err != nil {
+		return false, err
+	}
+	if action == "delete" {
+		if keep, err := a.ownerKeeps(it, file.Path); keep {
+			return err == nil, err
+		}
+	}
+	return a.applySonarrFile(it, ep, file, action, archiveDst)
+}
+
+// tagAction picks what a show's Sonarr tags ask for: "archive", "delete" or "" (neither tag set).
+// Archive wins if both tags are set: keeping is the safer choice.
+func tagAction(labels []string, deleteTag, archiveTag string) string {
+	action := ""
+	for _, l := range labels {
+		switch l {
+		case archiveTag:
+			return "archive"
+		case deleteTag:
+			action = "delete"
+		}
+	}
+	return action
+}
+
+// applyByNameElse applies ARCHIVE_SHOWS/DELETE_SHOWS, which win over Sonarr's tags; for a show neither lists it
+// returns otherwise().
+func (a *App) applyByNameElse(it PendingItem, otherwise func() (bool, error)) (bool, error) {
+	if handled, err := a.applyByName(it); handled || err != nil {
+		return err == nil, err
+	}
+	return otherwise()
+}
+
+// episodeArchiveDst returns where a file of series goes in the archive: a flat show folder under ARCHIVE_DIR
+// (ANIME_ARCHIVE_DIR for anime), no quality suffix (archive_names.go).
+func (a *App) episodeArchiveDst(series *SonarrSeries) func(string) string {
 	archiveRoot := a.Config.ArchiveDir
 	if series.SeriesType == "anime" && a.Config.AnimeArchiveDir != "" {
 		archiveRoot = a.Config.AnimeArchiveDir
 	}
 	showDir := a.archiveShowDir(archiveRoot, series.TvdbID, filepath.Base(series.Path))
-	archiveDst := func(f string) string { // flat show folder, no quality suffix (archive_names.go)
+	return func(f string) string {
 		return filepath.Join(showDir, archiveEpisodeName(filepath.Base(f)))
 	}
-	if ep == nil || !ep.HasFile || ep.EpisodeFileID == 0 {
-		// Sonarr knows the show but not this file: downloaded by a qBittorrent RSS rule (before the show moved
-		// to Sonarr, or a show an import list added). ARCHIVE_SHOWS/DELETE_SHOWS win; otherwise the tag of a show
-		// Sonarr monitors applies to the file found by name. Unmonitored shows (added by an import list, tags
-		// never chosen) are left alone.
-		if handled, err := a.applyByName(it); handled || err != nil {
-			return err == nil, err
-		}
+}
+
+// applyWithoutSonarrFile handles an episode Sonarr knows the show of but not the file: downloaded by a
+// qBittorrent RSS rule (before the show moved to Sonarr, or a show an import list added). ARCHIVE_SHOWS/DELETE_SHOWS
+// win; otherwise the tag of a show Sonarr monitors applies to the file found by name. Unmonitored shows (added by
+// an import list, tags never chosen) are left alone.
+func (a *App) applyWithoutSonarrFile(it PendingItem, series *SonarrSeries, action string, archiveDst func(string) string) (bool, error) {
+	return a.applyByNameElse(it, func() (bool, error) {
 		if !series.Monitored {
 			log.Printf("%s: no file in Sonarr and %s isn't monitored, keeping", it, series.Title)
 			return true, nil
@@ -107,22 +135,11 @@ func (a *App) apply(it PendingItem) (bool, error) {
 			return false, err
 		}
 		return true, nil
-	}
-	file, err := a.Sonarr.EpisodeFile(ep.EpisodeFileID)
-	if err != nil {
-		return false, err
-	}
-	if action == "delete" {
-		if ok, wait, why := a.ownerCheck(it, file.Path); !ok {
-			if wait {
-				return false, errOwnerWait
-			}
-			log.Printf("%s: keeping %s: %s", it, file.Path, why)
-			metrics.Inc("curator_actions_total", "action", "kept_not_owner")
-			return true, nil
-		}
-	}
+	})
+}
 
+// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks, and unmonitors the episode.
+func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
 	if action == "archive" {
 		dst := archiveDst(file.Path)
 		if a.Config.DryRun {

@@ -36,6 +36,7 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		11: {ID: 11, Path: write("tv/The Simpsons/Season 38/The Simpsons - S38E02.mkv", "simpsons"), Size: 8},
 		21: {ID: 21, Path: write("tv/Futurama/Season 11/Futurama - S11E10.mkv", "futurama!"), Size: 9},
 		31: {ID: 31, Path: write("tv/Family Guy/Season 24/Family Guy - S24E01.mkv", "fg"), Size: 2},
+		61: {ID: 61, Path: write("tv/Bob's Burgers/Season 16/Bob's Burgers - S16E05.mkv", "bob"), Size: 3},
 	}}
 	series := []map[string]any{
 		{"id": 1, "title": "The Simpsons", "path": "/downloads/tv/The Simpsons", "tags": []int{7}, "monitored": true},
@@ -44,11 +45,13 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		{"id": 3, "title": "Family Guy", "path": "/downloads/tv/Family Guy", "tags": []int{}},
 		{"id": 4, "title": "Frieren", "path": "/downloads/tv/Frieren", "tags": []int{8}, "seriesType": "anime", "monitored": true},
 		{"id": 5, "title": "Grey's Anatomy", "path": "/downloads/tv/Grey's Anatomy", "tags": []int{7}}, // import list, unmonitored
+		{"id": 6, "title": "Bob's Burgers", "path": "/downloads/tv/Bob's Burgers", "tags": []int{7, 8}, "monitored": true},
 	}
 	episodes := map[int][]SonarrEpisode{
 		1: {{ID: 101, SeasonNumber: 38, EpisodeNumber: 2, HasFile: true, EpisodeFileID: 11}},
 		2: {{ID: 201, SeasonNumber: 11, EpisodeNumber: 10, HasFile: true, EpisodeFileID: 21}},
 		3: {{ID: 301, SeasonNumber: 24, EpisodeNumber: 1, HasFile: true, EpisodeFileID: 31}},
+		6: {{ID: 601, SeasonNumber: 16, EpisodeNumber: 5, HasFile: true, EpisodeFileID: 61}},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -148,6 +151,19 @@ func TestArchiveCopiesThenDeletes(t *testing.T) {
 	}
 }
 
+func TestArchiveWinsOverDeleteTag(t *testing.T) {
+	a, fs := appWithSonarr(t)
+	watch(a, "Bob's Burgers", 16, 5, 30*time.Hour)
+	a.ProcessDue()
+	dst := filepath.Join(a.Config.ArchiveDir, "Bob's Burgers", "Bob's Burgers - S16E05.mkv")
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "bob" {
+		t.Fatalf("both tags set: want the archive copy, got %q %v", data, err)
+	}
+	if fmt.Sprint(fs.deleted) != "[61]" {
+		t.Fatalf("deleted %v", fs.deleted)
+	}
+}
+
 func TestAlternateTitleMatches(t *testing.T) {
 	a, fs := appWithSonarr(t)
 	watch(a, "Futurama (Hulu)", 11, 10, 30*time.Hour)
@@ -225,5 +241,24 @@ func TestQueueSurvivesRestart(t *testing.T) {
 	}
 	if due := q2.Due(at.Add(24*time.Hour), 24*time.Hour); len(due) != 1 {
 		t.Fatalf("due %+v", due)
+	}
+}
+
+func TestTagAction(t *testing.T) {
+	for _, tc := range []struct {
+		labels []string
+		want   string
+	}{
+		{nil, ""},
+		{[]string{"4k", "anime"}, ""},
+		{[]string{"delete-after-watch"}, "delete"},
+		{[]string{"archive"}, "archive"},
+		{[]string{"delete-after-watch", "archive"}, "archive"}, // archive wins: keeping is the safer choice
+		{[]string{"archive", "delete-after-watch"}, "archive"},
+		{[]string{"4k", "delete-after-watch", "anime"}, "delete"},
+	} {
+		if got := tagAction(tc.labels, "delete-after-watch", "archive"); got != tc.want {
+			t.Errorf("tagAction(%q) = %q, want %q", tc.labels, got, tc.want)
+		}
 	}
 }

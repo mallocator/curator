@@ -152,12 +152,11 @@ func (a *App) applyToFiles(it PendingItem, action string, archiveDst func(string
 			continue
 		}
 		if action != "archive" {
-			if ok, wait, why := a.ownerCheck(it, f); !ok {
-				if wait {
-					return errOwnerWait
-				}
-				log.Printf("%s: keeping %s: %s", it, f, why)
-				metrics.Inc("curator_actions_total", "action", "kept_not_owner")
+			keep, err := a.ownerKeeps(it, f)
+			if err != nil {
+				return err
+			}
+			if keep {
 				continue
 			}
 		}

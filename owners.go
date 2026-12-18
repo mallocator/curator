@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 )
 
@@ -56,4 +57,19 @@ func (a *App) ownerCheck(it PendingItem, path string) (ok, wait bool, why string
 		who = append(who, name)
 	}
 	return false, false, fmt.Sprintf("it's in %s's folder and was watched only by %s", userName(owner), strings.Join(who, ", "))
+}
+
+// ownerKeeps runs ownerCheck before a delete. keep=true: the file stays, with errOwnerWait while the owner's grace
+// period runs, else logged and counted as kept_not_owner.
+func (a *App) ownerKeeps(it PendingItem, path string) (keep bool, err error) {
+	ok, wait, why := a.ownerCheck(it, path)
+	if ok {
+		return false, nil
+	}
+	if wait {
+		return true, errOwnerWait
+	}
+	log.Printf("%s: keeping %s: %s", it, path, why)
+	metrics.Inc("curator_actions_total", "action", "kept_not_owner")
+	return true, nil
 }

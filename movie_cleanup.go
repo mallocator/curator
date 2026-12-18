@@ -99,13 +99,8 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 		log.Printf("%s: keeping %s: can't tell who watched it (WATCHERS)", it, path)
 		return true, nil
 	}
-	if ok, wait, why := a.ownerCheck(it, path); !ok {
-		if wait {
-			return false, errOwnerWait
-		}
-		log.Printf("%s: keeping %s: %s", it, path, why)
-		metrics.Inc("curator_actions_total", "action", "kept_not_owner")
-		return true, nil
+	if keep, err := a.ownerKeeps(it, path); keep {
+		return err == nil, err
 	}
 	if a.playingFiles()[strings.ToLower(filepath.Base(path))] {
 		return false, errPlaying
