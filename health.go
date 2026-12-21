@@ -164,6 +164,41 @@ func (a *Arr) Rescan(q queueItem) error {
 	return fmt.Errorf("no series or movie ID")
 }
 
+// downloadKind is what CheckDownloads does with one queue item.
+type downloadKind int
+
+const (
+	downloadSkip           downloadKind = iota
+	downloadRejectUnusable              // a fake or nothing importable: reject, blocklist, search again
+	downloadRejectStalled               // no data for its timeout: reject, blocklist, search again
+	downloadRescanMoved                 // an import that failed halfway: rescan, remove without blocklisting
+)
+
+// downloadAction is the decision for one queue item: its kind and the reason to log.
+type downloadAction struct {
+	kind   downloadKind
+	reason string
+}
+
+// decideDownload applies the download health rules to one queue item and its torrent (known: qBittorrent has it).
+// It changes nothing; for a download that can't import it looks at the output path to tell a moved one from a fake.
+func decideDownload(q queueItem, t Torrent, known bool, now time.Time, c Config) downloadAction {
+	if (q.Protocol != "" && q.Protocol != "torrent") || !known {
+		return downloadAction{} // rejecting deletes the torrent's data: only for torrents whose location we can check
+	}
+	if reason := q.unusable(); reason != "" {
+		if strings.Contains(strings.ToLower(reason), "no files found are eligible") && t.Size > 0 &&
+			!junkPath(q.OutputPath) && alreadyMoved(q.OutputPath) {
+			return downloadAction{downloadRescanMoved, reason}
+		}
+		return downloadAction{downloadRejectUnusable, reason}
+	}
+	if timeout := stallTimeout(t, c); stalled(t, now, timeout) {
+		return downloadAction{downloadRejectStalled, fmt.Sprintf("stalled (%s) for over %s", t.State, timeout)}
+	}
+	return downloadAction{}
+}
+
 // CheckDownloads applies the download health rules to Sonarr's and Radarr's queues.
 func (a *App) CheckDownloads() {
 	if a.Qbt == nil || (a.Sonarr == nil && a.Radarr == nil) {
@@ -182,78 +217,77 @@ func (a *App) CheckDownloads() {
 	for _, t := range torrents {
 		byHash[strings.ToLower(t.Hash)] = t
 	}
-	apps := map[string]*Arr{}
+	type namedArr struct {
+		name string
+		arr  *Arr
+	}
+	var apps []namedArr
 	if a.Sonarr != nil {
-		apps["Sonarr"] = a.Sonarr.arr()
+		apps = append(apps, namedArr{"Sonarr", a.Sonarr.arr()})
 	}
 	if a.Radarr != nil {
-		apps["Radarr"] = a.Radarr
+		apps = append(apps, namedArr{"Radarr", a.Radarr})
 	}
 	removed := 0
-	for name, app := range apps {
-		items, err := app.Queue()
+	for _, app := range apps {
+		items, err := app.arr.Queue()
 		if err != nil {
-			log.Printf("Downloads (%s): %v", name, err)
+			log.Printf("Downloads (%s): %v", app.name, err)
 			continue
 		}
 		for _, q := range items {
-			if q.Protocol != "" && q.Protocol != "torrent" {
-				continue
-			}
 			t, known := byHash[strings.ToLower(q.DownloadID)]
-			reason := q.unusable()
-			if timeout := stallTimeout(t, a.Config); known && reason == "" && stalled(t, a.now(), timeout) {
-				reason = fmt.Sprintf("stalled (%s) for over %s", t.State, timeout)
-			}
-			if reason == "" {
+			act := decideDownload(q, t, known, a.now(), a.Config)
+			if act.kind == downloadSkip {
 				continue
-			}
-			if !known {
-				continue // rejecting deletes the torrent's data: only for torrents whose location we can check
 			}
 			if err := a.deletable(t.SavePath); err != nil {
-				log.Printf("Downloads (%s): refusing to reject %s: %v", name, q.Title, err)
+				log.Printf("Downloads (%s): refusing to reject %s: %v", app.name, q.Title, err)
 				continue
 			}
 			if removed >= a.Config.SweepMaxRemove {
 				log.Printf("Downloads: limit of %d removals reached, the rest waits for the next run", a.Config.SweepMaxRemove)
 				return
 			}
-			moved := strings.Contains(strings.ToLower(reason), "no files found are eligible") && t.Size > 0 &&
-				!junkPath(q.OutputPath) && alreadyMoved(q.OutputPath)
-			if a.Config.DryRun {
-				if moved {
-					log.Printf("[dry run] Downloads (%s): would rescan and remove %s (files already moved out of %s)", name, q.Title, q.OutputPath)
-				} else {
-					log.Printf("[dry run] Downloads (%s): would reject %s: %s", name, q.Title, reason)
-				}
-				continue
-			}
-			if moved {
-				if err := app.Rescan(q); err != nil {
-					log.Printf("Downloads (%s): rescanning for %s: %v", name, q.Title, err)
-					continue
-				}
-				if err := app.Remove(q.ID); err != nil {
-					log.Printf("Downloads (%s): removing %s: %v", name, q.Title, err)
-					continue
-				}
+			if a.applyDownload(app.name, app.arr, q, act) {
 				removed++
-				log.Printf("Downloads (%s): %s was already moved out of %s (import failed halfway); rescanned, removed without blocklisting", name, q.Title, q.OutputPath)
-				metrics.Inc("curator_actions_total", "action", "download_rescanned", "reason", "moved")
-				continue
 			}
-			if err := app.Reject(q.ID); err != nil {
-				log.Printf("Downloads (%s): rejecting %s: %v", name, q.Title, err)
-				continue
-			}
-			removed++
-			log.Printf("Downloads (%s): rejected %s (%s); blocklisted, searching again", name, q.Title, reason)
-			kind := "unusable"
-			if strings.HasPrefix(reason, "stalled") {
-				kind = "stalled"
-			}
-			metrics.Inc("curator_actions_total", "action", "download_rejected", "reason", kind)
 		}
 	}
+}
+
+// applyDownload carries out a decision (or logs it in a dry run) and reports whether a download left the queue.
+func (a *App) applyDownload(name string, app *Arr, q queueItem, act downloadAction) bool {
+	moved := act.kind == downloadRescanMoved
+	switch {
+	case a.Config.DryRun && moved:
+		log.Printf("[dry run] Downloads (%s): would rescan and remove %s (files already moved out of %s)", name, q.Title, q.OutputPath)
+		return false
+	case a.Config.DryRun:
+		log.Printf("[dry run] Downloads (%s): would reject %s: %s", name, q.Title, act.reason)
+		return false
+	case moved:
+		if err := app.Rescan(q); err != nil {
+			log.Printf("Downloads (%s): rescanning for %s: %v", name, q.Title, err)
+			return false
+		}
+		if err := app.Remove(q.ID); err != nil {
+			log.Printf("Downloads (%s): removing %s: %v", name, q.Title, err)
+			return false
+		}
+		log.Printf("Downloads (%s): %s was already moved out of %s (import failed halfway); rescanned, removed without blocklisting", name, q.Title, q.OutputPath)
+		metrics.Inc("curator_actions_total", "action", "download_rescanned", "reason", "moved")
+		return true
+	}
+	if err := app.Reject(q.ID); err != nil {
+		log.Printf("Downloads (%s): rejecting %s: %v", name, q.Title, err)
+		return false
+	}
+	log.Printf("Downloads (%s): rejected %s (%s); blocklisted, searching again", name, q.Title, act.reason)
+	kind := "unusable"
+	if act.kind == downloadRejectStalled {
+		kind = "stalled"
+	}
+	metrics.Inc("curator_actions_total", "action", "download_rejected", "reason", kind)
+	return true
 }

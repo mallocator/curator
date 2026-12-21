@@ -217,6 +217,90 @@ func TestCheckDownloadsHalfFailedImport(t *testing.T) {
 	}
 }
 
+// actionCount reads curator_actions_total for one action and reason, so a test can compare before and after.
+func actionCount(action, reason string) float64 {
+	metrics.mu.Lock()
+	defer metrics.mu.Unlock()
+	return metrics.counters[series("curator_actions_total", "action", action, "reason", reason)]
+}
+
+// The safety gates: rejecting deletes the torrent's data, so a torrent qBittorrent doesn't know (its location can't
+// be checked) and one outside DELETE_ROOTS are never rejected; a dry run changes nothing, also for moved downloads.
+func TestCheckDownloadsGates(t *testing.T) {
+	dl := filepath.Join(t.TempDir(), "sonarr")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := []map[string]any{{"messages": []string{"Caution: Found executable file with extension: '.exe'"}}}
+	noFiles := []map[string]any{{"messages": []string{"No files found are eligible for import in /downloads/sonarr/x"}}}
+	_, qsrv := newFakeQbt(t, []Torrent{
+		{Hash: "bbb", State: "stoppedUP", Progress: 1, SavePath: "/elsewhere", Size: 1 << 30},
+		{Hash: "ccc", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
+	}, nil)
+	fs, ssrv := newFakeQueue(t, []map[string]any{
+		{"id": 1, "title": "unknown to qBittorrent", "downloadId": "AAA", "protocol": "torrent", "trackedDownloadState": "importPending",
+			"statusMessages": fake},
+		{"id": 2, "title": "outside DELETE_ROOTS", "downloadId": "BBB", "protocol": "torrent", "trackedDownloadState": "importPending",
+			"statusMessages": fake},
+		{"id": 3, "title": "moved", "downloadId": "CCC", "protocol": "torrent", "trackedDownloadState": "importBlocked",
+			"outputPath": filepath.Join(dl, "gone.mkv"), "seriesId": 4, "statusMessages": noFiles},
+	})
+	a := newTestApp(t)
+	a.Config.SweepMaxRemove = 10
+	a.Config.DeleteRoots = []string{dl}
+	a.Config.DryRun = true
+	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
+	a.Sonarr = NewSonarr(ssrv.URL, "k")
+	a.CheckDownloads()
+	if len(fs.rejected)+len(fs.removed)+len(fs.commands) != 0 {
+		t.Errorf("dry run rejected %v removed %v sent %v", fs.rejected, fs.removed, fs.commands)
+	}
+	a.Config.DryRun = false
+	a.CheckDownloads()
+	if len(fs.rejected) != 0 || strings.Join(fs.removed, ",") != "3" {
+		t.Errorf("rejected %v removed %v, want only the moved download removed", fs.rejected, fs.removed)
+	}
+}
+
+// The metric's reason label comes from the decision, not from the log text.
+func TestCheckDownloadsMetricLabels(t *testing.T) {
+	now := time.Date(2026, 11, 23, 23, 0, 0, 0, time.UTC)
+	dl := filepath.Join(t.TempDir(), "sonarr")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, qsrv := newFakeQbt(t, []Torrent{
+		{Hash: "aaa", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
+		{Hash: "bbb", State: "stalledDL", Progress: 0.1, AddedOn: now.Add(-40 * time.Hour).Unix(), LastActivity: now.Add(-13 * time.Hour).Unix()},
+		{Hash: "ccc", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
+	}, nil)
+	_, ssrv := newFakeQueue(t, []map[string]any{
+		{"id": 1, "title": "fake", "downloadId": "AAA", "protocol": "torrent", "trackedDownloadState": "importPending",
+			"statusMessages": []map[string]any{{"messages": []string{"Caution: Found executable file with extension: '.exe'"}}}},
+		{"id": 2, "title": "stalled", "downloadId": "BBB", "protocol": "torrent", "trackedDownloadState": "downloading"},
+		{"id": 3, "title": "moved", "downloadId": "CCC", "protocol": "torrent", "trackedDownloadState": "importBlocked",
+			"outputPath": filepath.Join(dl, "gone.mkv"), "seriesId": 4,
+			"statusMessages": []map[string]any{{"messages": []string{"No files found are eligible for import"}}}},
+	})
+	a := newTestApp(t)
+	a.Now = func() time.Time { return now }
+	a.Config.StallTimeout = 12 * time.Hour
+	a.Config.SweepMaxRemove = 10
+	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
+	a.Sonarr = NewSonarr(ssrv.URL, "k")
+	labels := [][2]string{{"download_rejected", "unusable"}, {"download_rejected", "stalled"}, {"download_rescanned", "moved"}}
+	var before []float64
+	for _, l := range labels {
+		before = append(before, actionCount(l[0], l[1]))
+	}
+	a.CheckDownloads()
+	for i, l := range labels {
+		if got := actionCount(l[0], l[1]) - before[i]; got != 1 {
+			t.Errorf("%s/%s counted %v times, want 1", l[0], l[1], got)
+		}
+	}
+}
+
 func TestPlexCollectionMovies(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Accept") != "application/json" {
