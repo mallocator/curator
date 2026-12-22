@@ -31,7 +31,7 @@ import (
 //     release the search repeats daily for SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr
 //     (a movie it added is removed again with its exclusion);
 //   - an issue closed by hand stops the work the same way.
-// Only movies; Video issues on shows are left alone. State: SEERR_UPGRADE_STATE_FILE.
+// Video issues on single episodes: seerr_episodes.go. State of both: SEERR_UPGRADE_STATE_FILE.
 
 const (
 	seerrIssueVideo  = 1
@@ -46,8 +46,11 @@ type seerrIssue struct {
 	ID        int `json:"id"`
 	IssueType int `json:"issueType"`
 	Status    int `json:"status"`
+	Season    int `json:"problemSeason"`
+	Episode   int `json:"problemEpisode"` // 0: the whole season or show (and movies)
 	Media     struct {
 		TmdbID    int    `json:"tmdbId"`
+		TvdbID    int    `json:"tvdbId"`
 		MediaType string `json:"mediaType"`
 	} `json:"media"`
 	CreatedBy struct {
@@ -193,7 +196,7 @@ func pickUpgrade(rs []arrRelease, have []mediaVersion) (arrRelease, bool) {
 type seerrUpgradeRecord struct {
 	Tmdb       int       `json:"tmdb"`
 	Title      string    `json:"title,omitempty"`
-	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed
+	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed, declined (episodes: nothing to do)
 	RadarrID   int       `json:"radarr_id,omitempty"`
 	Added      bool      `json:"added,omitempty"` // curator put the movie into Radarr (remove it again when giving up)
 	Started    time.Time `json:"started"`
@@ -202,6 +205,8 @@ type seerrUpgradeRecord struct {
 	Release    string    `json:"release,omitempty"`
 	Told       bool      `json:"told,omitempty"` // "nothing better yet" was commented
 	Finished   time.Time `json:"finished,omitzero"`
+
+	Reported *reportedEpisode `json:"reported,omitempty"` // episodes only (seerr_episodes.go)
 }
 
 type seerrUpgradeLog struct {
@@ -241,9 +246,9 @@ func (a *App) seerrUpgradeLog() *seerrUpgradeLog {
 	return a.seerrUpgrades
 }
 
-// SeerrUpgrades handles Video issues on movies (see the top of this file). Runs every SEERR_UPGRADE_INTERVAL.
+// SeerrUpgrades handles Video issues on movies (see the top of this file) and episodes (seerr_episodes.go). Runs every SEERR_UPGRADE_INTERVAL.
 func (a *App) SeerrUpgrades() {
-	if a.Seerr == nil || a.Radarr == nil {
+	if a.Seerr == nil || (a.Radarr == nil && a.Sonarr == nil) {
 		return
 	}
 	issues, err := a.Seerr.OpenIssues()
@@ -257,10 +262,17 @@ func (a *App) SeerrUpgrades() {
 	defer l.save()
 	open := map[int]bool{}
 	for _, is := range issues {
-		if is.IssueType != seerrIssueVideo || is.Status != seerrIssueOpen || is.Media.MediaType != "movie" || is.Media.TmdbID == 0 {
+		if is.IssueType != seerrIssueVideo || is.Status != seerrIssueOpen {
 			continue
 		}
 		open[is.ID] = true
+		if is.Media.MediaType == "tv" && a.Sonarr != nil {
+			a.seerrEpisodeIssue(is, l)
+			continue
+		}
+		if is.Media.MediaType != "movie" || is.Media.TmdbID == 0 || a.Radarr == nil {
+			continue
+		}
 		rec := l.items[is.ID]
 		if rec == nil {
 			rec = &seerrUpgradeRecord{Tmdb: is.Media.TmdbID, Stage: "searching", Started: a.now()}
@@ -282,7 +294,8 @@ func (a *App) SeerrUpgrades() {
 			}
 			rec.Stage, rec.Finished = "closed", a.now()
 		}
-		if !rec.Finished.IsZero() && a.now().Sub(rec.Finished) > seerrUpgradeKeep {
+		// an issue still open keeps its entry, or it would start all over
+		if !open[id] && !rec.Finished.IsZero() && a.now().Sub(rec.Finished) > seerrUpgradeKeep {
 			delete(l.items, id)
 		}
 	}
@@ -502,12 +515,15 @@ func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord) {
 	log.Printf("Seerr upgrades: removed %s from Radarr again (exclusion restored)", rec.Title)
 }
 
-func (a *App) seerrComment(id int, msg string) {
+// seerrComment comments on an issue and reports whether that worked (in a dry run it is only logged).
+func (a *App) seerrComment(id int, msg string) bool {
 	if a.Config.DryRun {
 		log.Printf("[dry run] Seerr upgrades: would comment on issue %d: %s", id, msg)
-		return
+		return true
 	}
 	if err := a.Seerr.CommentIssue(id, msg); err != nil {
 		log.Printf("Seerr upgrades: commenting on issue %d: %v", id, err)
+		return false
 	}
+	return true
 }

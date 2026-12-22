@@ -229,28 +229,43 @@ func (a *App) CheckImports() {
 	g.saveLocked()
 }
 
+// arrEvent is one entry of an app's history.
+type arrEvent struct {
+	ID          int    `json:"id"`
+	EventType   string `json:"eventType"`
+	Date        string `json:"date"`
+	DownloadID  string `json:"downloadId"`
+	SourceTitle string `json:"sourceTitle"`
+}
+
+// history reads "history?episodeId=1&pageSize=50" (Sonarr, paged) or "history/movie?movieId=2" (Radarr, a list).
+func (s *Arr) history(query string) ([]arrEvent, error) {
+	var raw json.RawMessage
+	if err := s.do("GET", "/api/v3/"+query, nil, &raw); err != nil {
+		return nil, err
+	}
+	var hist []arrEvent
+	if err := json.Unmarshal(raw, &hist); err == nil {
+		return hist, nil
+	}
+	var page struct {
+		Records []arrEvent `json:"records"`
+	}
+	err := json.Unmarshal(raw, &page)
+	return page.Records, err
+}
+
+// markFailed marks a grab in the history as failed: the app blocklists its release and searches again.
+func (s *Arr) markFailed(id int) error {
+	return s.do("POST", fmt.Sprintf("/api/v3/history/failed/%d", id), nil, nil)
+}
+
 // flagMislabeled marks the file's last grab as failed: the app blocklists that release and searches again.
 func (a *App) flagMislabeled(app *Arr, f importFile) bool {
-	type event struct {
-		ID        int    `json:"id"`
-		EventType string `json:"eventType"`
-		Date      string `json:"date"`
-	}
-	var raw json.RawMessage
-	if err := app.do("GET", "/api/v3/"+f.HistoryQuery, nil, &raw); err != nil {
+	hist, err := app.history(f.HistoryQuery)
+	if err != nil {
 		log.Printf("Imports (%s): history of %s: %v", f.App, f.Name, err)
 		return false
-	}
-	var hist []event
-	if err := json.Unmarshal(raw, &hist); err != nil { // Sonarr pages it
-		var page struct {
-			Records []event `json:"records"`
-		}
-		if err := json.Unmarshal(raw, &page); err != nil {
-			log.Printf("Imports (%s): history of %s: %v", f.App, f.Name, err)
-			return false
-		}
-		hist = page.Records
 	}
 	id := 0
 	latest := ""
@@ -267,7 +282,7 @@ func (a *App) flagMislabeled(app *Arr, f importFile) bool {
 		log.Printf("[dry run] Imports (%s): would mark %s failed (picture %s, released as %dp)", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
 		return false // not recorded: acted on once dry run is off
 	}
-	if err := app.do("POST", fmt.Sprintf("/api/v3/history/failed/%d", id), nil, nil); err != nil {
+	if err := app.markFailed(id); err != nil {
 		log.Printf("Imports (%s): marking %s failed: %v", f.App, f.Name, err)
 		return false
 	}

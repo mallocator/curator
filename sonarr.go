@@ -33,6 +33,7 @@ type SonarrSeries struct {
 	Path            string `json:"path"`
 	SeriesType      string `json:"seriesType"` // standard, daily, anime
 	TvdbID          int    `json:"tvdbId"`
+	TmdbID          int    `json:"tmdbId"`
 	Monitored       bool   `json:"monitored"`
 	Tags            []int  `json:"tags"`
 	AlternateTitles []struct {
@@ -52,6 +53,9 @@ type SonarrEpisodeFile struct {
 	ID   int    `json:"id"`
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+
+	SceneName         string `json:"sceneName"` // the release it came from
+	CustomFormatScore int    `json:"customFormatScore"`
 }
 
 type SonarrTag struct {

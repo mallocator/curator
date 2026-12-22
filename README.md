@@ -131,7 +131,15 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    the archive is replaced) and Jellyfin merges them. Each step is an issue comment; the issue is resolved when the new
    version is in the archive. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
    restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, nothing is grabbed and
-   the next run tries again; only a 404 from Radarr counts as the movie having left it. Movies only.
+   the next run tries again; only a 404 from Radarr counts as the movie having left it.
+
+    **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind the
+    current file as failed, so Sonarr blocklists that release (for a season pack: the whole pack) and searches again.
+    Sonarr only takes upgrades, so curator also searches daily and accepts a release Sonarr turns down only because of
+    the existing file, if its format score is at least as high. The current file stays until Sonarr imports the new one;
+    then the issue is resolved. After `SEERR_UPGRADE_DAYS` without another copy curator says so and stops. An issue on a
+    whole season or show, an episode without a file in Sonarr, and anything in the archive get one comment and nothing
+    changes.
 
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside
@@ -184,9 +192,9 @@ refused and logged.
 | `IMPORT_MIN_MB_PER_MIN` | `12` | Imports below are counted; groups staying below are passed over |
 | `STATS_INTERVAL` | `2m` | Refresh of the `/metrics` gauges; `0` disables |
 | `SEERR_RECONCILE_INTERVAL` | `24h` | Reset orphaned "processing" TV records in Seerr; `0` disables (needs `SEERR_URL`/`SEERR_API_KEY` and Sonarr) |
-| `SEERR_UPGRADE_INTERVAL` | `15m` | Better versions through Seerr Video issues on movies; `0` disables (needs Seerr and Radarr) |
+| `SEERR_UPGRADE_INTERVAL` | `15m` | Better movie versions and other copies of bad episodes through Seerr Video issues; `0` disables (needs Seerr, and Radarr for movies, Sonarr for episodes) |
 | `SEERR_UPGRADE_PROFILE` | `4K preferred` | Radarr quality profile for those searches |
-| `SEERR_UPGRADE_DAYS` | `14` | Give up after this many days without a better release |
+| `SEERR_UPGRADE_DAYS` | `14` | Give up after this many days without a better release or another copy; `0`: never |
 | `SEERR_UPGRADE_STATE_FILE` | `/data/seerr-upgrades.json` | State of the handled issues |
 | `WATCHED_POLL_INTERVAL` | `10m` | Poll Jellyfin/Plex watched marks; `0` disables |
 | `WATCHED_LOOKBACK` | `48h` | Older marks never count |
@@ -237,8 +245,9 @@ access; it does not contain a compromise of the importer itself or of the Docker
   `curator_actions_total{action}` (episode_deleted, episode_archived, file_deleted, file_archived, movie_archived,
   movie_deleted, kept_not_owner, cleanup_gave_up, torrent_swept, download_rejected with `reason` stalled/unusable, download_rescanned
   with `reason` moved, upgrade_grabbed with `reason` new/upgrade/fallback, import_mislabeled, routed, tagged,
-  seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up), `curator_freed_bytes_total`,
-  `curator_upgrade_searches_total{app}`, `curator_watched_poll_held_total`, `curator_watched_poll_stale_total`.
+  seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up,
+  seerr_episode_reported, seerr_episode_grabbed, seerr_episode_replaced, seerr_episode_gave_up),
+  `curator_freed_bytes_total`, `curator_upgrade_searches_total{app}`, `curator_watched_poll_held_total`, `curator_watched_poll_stale_total`.
   Gauges refreshed every `STATS_INTERVAL` from the services curator already uses: `curator_pending_items`,
   `curator_qbittorrent_torrents{state}`, `curator_qbittorrent_speed_bytes{direction}`,
   `curator_arr_queue_items{app,state}`, `curator_arr_missing{app}`, `curator_arr_library_bytes{app}`,

@@ -71,9 +71,9 @@ type Config struct {
 	SeerrAPIKey           string
 	SeerrUserID           int           // Seerr user the blocklist entries are attributed to
 	SeerrReconcile        time.Duration // reset orphaned "processing" TV records (seerr_reconcile.go); 0 disables
-	SeerrUpgradeInterval  time.Duration // better versions through Seerr Video issues (seerr_upgrades.go); 0 disables
+	SeerrUpgradeInterval  time.Duration // Seerr Video issues: better movie versions, other copies of bad episodes (seerr_upgrades.go, seerr_episodes.go); 0 disables
 	SeerrUpgradeProfile   string        // Radarr quality profile for those searches
-	SeerrUpgradeDays      int           // give up after this many days without a better release
+	SeerrUpgradeDays      int           // give up after this many days without a better release or another copy; 0 never
 	SeerrUpgradeStateFile string
 	PlexURL               string
 	PlexCollection        string // Plex movie sections below this path are the collection (collection rule)
@@ -170,7 +170,7 @@ func main() {
 	if app.Seerr != nil && app.Sonarr != nil && config.SeerrReconcile > 0 {
 		go loop(config.SeerrReconcile, app.SeerrReconcile)
 	}
-	if app.Seerr != nil && app.Radarr != nil && config.SeerrUpgradeInterval > 0 {
+	if app.Seerr != nil && (app.Radarr != nil || app.Sonarr != nil) && config.SeerrUpgradeInterval > 0 {
 		go loop(config.SeerrUpgradeInterval, app.SeerrUpgrades)
 	}
 	if (app.Jellyfin != nil || app.Plex != nil) && config.WatchedPoll > 0 {
