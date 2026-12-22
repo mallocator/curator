@@ -329,6 +329,7 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	if m.HasFile && m.MovieFile != nil {
 		have = append(have, mediaVersion{Resolution: m.MovieFile.Quality.Quality.Resolution, Size: m.MovieFile.Size})
 	}
+	last := rec.LastSearch
 	rec.LastSearch = a.now()
 	if a.Config.DryRun {
 		log.Printf("[dry run] Seerr upgrades: would search a better version of %s (have %d version(s))", rec.Title, len(have))
@@ -337,6 +338,9 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	rs, err := a.Radarr.Releases(fmt.Sprintf("movieId=%d", m.ID))
 	if err != nil {
 		log.Printf("Seerr upgrades: %s: search: %v", rec.Title, err)
+		if errors.Is(err, errOutage) {
+			rec.LastSearch = last // the next run tries again
+		}
 		return
 	}
 	best, haveAny := bestVersion(have)

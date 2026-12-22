@@ -319,3 +319,37 @@ func TestSeerrUpgradeOnlyStatus404IsDone(t *testing.T) {
 		t.Errorf("movie left Radarr: resolved %v stage %q", env.resolved, rec.Stage)
 	}
 }
+
+func TestSeerrUpgradeFailedReleaseSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  int
+		retry bool // on the next run instead of a day later
+	}{
+		{"outage", http.StatusServiceUnavailable, true},
+		{"refused", http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+			last := now.Add(-25 * time.Hour)
+			rec := &seerrUpgradeRecord{Tmdb: 754, Stage: "searching", Started: last, LastSearch: last}
+			a.seerrUpgradeLog().items[5] = rec
+			env.fail = map[string]int{"/api/v3/release": tc.code}
+
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 0 || len(env.comments) != 0 || rec.Stage != "searching" || rec.LastSearch.Equal(last) != tc.retry {
+				t.Fatalf("search failed: grabbed %v comments %v record %+v", env.grabbed, env.comments, rec)
+			}
+
+			env.fail = nil
+			*now = now.Add(15 * time.Minute)
+			a.SeerrUpgrades()
+			if (len(env.grabbed) == 1) != tc.retry {
+				t.Errorf("next run: grabbed %v, want a search: %v", env.grabbed, tc.retry)
+			}
+		})
+	}
+}
