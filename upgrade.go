@@ -25,8 +25,8 @@ import (
 //   - fallback: with no file and nothing approved after UPGRADE_FALLBACK, the best release rejected only for the size
 //     floor is grabbed, else the best one a resolution step below the profile's lowest (720p for a 1080p profile,
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
-//   - watched items (grace queue, Jellyfin played marks) and files being played are skipped; at most
-//     UPGRADE_MAX_SEARCHES searches per run;
+//   - watched items (grace queue, Jellyfin played marks) and files being played are skipped (all files while
+//     Jellyfin or Plex doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
 //   - groups whose imports measured starved (imports.go) are passed over when the app approved another release.
 
 type arrRelease struct {
@@ -252,7 +252,10 @@ func (a *App) upgradeLog() *upgradeLog {
 // UpgradeSearch runs one round of the upgrade search over Sonarr and Radarr.
 func (a *App) UpgradeSearch() {
 	now := a.now()
-	playing := a.playingFiles()
+	playing, playingErr := a.playingFiles()
+	if playingErr != nil {
+		log.Printf("Upgrades: can't tell what is playing, searching only for missing items: %v", playingErr)
+	}
 	var items []upgradeItem
 	apps := map[string]*Arr{}
 	failed := map[string]bool{} // apps that couldn't be listed, by record prefix: their records stay as they are
@@ -302,7 +305,7 @@ func (a *App) UpgradeSearch() {
 			ul.items[it.Key] = rec
 		}
 		switch {
-		case it.Watched, queued[it.Key], it.File != "" && playing[strings.ToLower(it.File)]:
+		case it.Watched, queued[it.Key], it.HasFile && (playingErr != nil || playing[strings.ToLower(it.File)]):
 			continue
 		case !rec.LastSearch.IsZero() && now.Sub(rec.LastSearch) < searchEvery(now.Sub(it.Since), a.Config.UpgradeWindow):
 			continue
@@ -621,9 +624,11 @@ func (j *Jellyfin) PlayedMovies() (map[int]bool, error) {
 	return ids, nil
 }
 
-// playingFiles returns the base names (lower case) of the files Jellyfin and Plex are playing right now.
-func (a *App) playingFiles() map[string]bool {
+// playingFiles returns the base names (lower case) of the files Jellyfin and Plex are playing right now. With an error
+// a configured server didn't answer: a file that isn't in the result may be playing too.
+func (a *App) playingFiles() (map[string]bool, error) {
 	files := map[string]bool{}
+	var errs []error
 	if a.Jellyfin != nil {
 		var sessions []struct {
 			NowPlaying *struct {
@@ -631,7 +636,7 @@ func (a *App) playingFiles() map[string]bool {
 			} `json:"NowPlayingItem"`
 		}
 		if err := a.Jellyfin.get("/Sessions?activeWithinSeconds=300", &sessions); err != nil {
-			log.Printf("Upgrades: %v", err)
+			errs = append(errs, err)
 		}
 		for _, s := range sessions {
 			if s.NowPlaying != nil && s.NowPlaying.Path != "" {
@@ -652,7 +657,7 @@ func (a *App) playingFiles() map[string]bool {
 			} `json:"MediaContainer"`
 		}
 		if err := a.Plex.get("/status/sessions", &sessions); err != nil {
-			log.Printf("Upgrades: %v", err)
+			errs = append(errs, err)
 		}
 		for _, m := range sessions.MediaContainer.Metadata {
 			for _, md := range m.Media {
@@ -662,5 +667,5 @@ func (a *App) playingFiles() map[string]bool {
 			}
 		}
 	}
-	return files
+	return files, errors.Join(errs...)
 }

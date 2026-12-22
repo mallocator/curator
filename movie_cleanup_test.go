@@ -233,3 +233,63 @@ func TestPlexWatchedMoviesWithGuidString(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+// A server that doesn't answer the playing check may be playing the movie: it stays, however long that takes, until
+// every configured server says it isn't.
+func TestMovieWaitsForPlayingCheck(t *testing.T) {
+	const file = "/data/Runner (2026) (WEBDL-1080p).mkv"
+	servers := []struct {
+		name, path, playing, idle string
+		use                       func(a *App, url string)
+	}{
+		{"plex", "/status/sessions", `{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"file":"` + file + `"}]}]}]}}`,
+			`{"MediaContainer":{"size":0}}`, func(a *App, url string) { a.Plex = NewPlex(url, "/data") }},
+		{"jellyfin", "/Sessions", `[{"NowPlayingItem":{"Path":"` + file + `"}}]`, `[]`,
+			func(a *App, url string) { a.Jellyfin = NewJellyfin(url, "k") }},
+	}
+	failures := []struct {
+		name, body string
+		status     int
+	}{
+		{"503", "", http.StatusServiceUnavailable},
+		{"401", "", http.StatusUnauthorized},
+		{"broken answer", `{"MediaContainer":`, http.StatusOK},
+	}
+	for _, s := range servers {
+		for _, fail := range failures {
+			t.Run(s.name+" "+fail.name, func(t *testing.T) {
+				status, body := fail.status, fail.body
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != s.path {
+						t.Errorf("unexpected request %s", r.URL.Path)
+					}
+					w.WriteHeader(status)
+					fmt.Fprint(w, body)
+				}))
+				defer srv.Close()
+				a, f, _ := movieApp(t)
+				s.use(a, srv.URL)
+				watchMovie(a, "mallox", "Runner", 2026, 1377237, 30*time.Hour)
+				kept := func(when string) {
+					t.Helper()
+					items := a.Queue.Items()
+					if f.deletedIDs() != "" || len(items) != 1 || items[0].Attempts != 0 {
+						t.Fatalf("%s: deleted %q, queue %+v; want it queued without attempts", when, f.deletedIDs(), items)
+					}
+				}
+				for range maxAttempts + 1 {
+					a.ProcessDue()
+				}
+				kept("no answer")
+				status, body = http.StatusOK, s.playing
+				a.ProcessDue()
+				kept("playing")
+				body = s.idle
+				a.ProcessDue()
+				if f.deletedIDs() != "1" || len(a.Queue.Items()) != 0 {
+					t.Fatalf("idle: deleted %q, queue %+v; want it deleted", f.deletedIDs(), a.Queue.Items())
+				}
+			})
+		}
+	}
+}

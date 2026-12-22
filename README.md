@@ -36,7 +36,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
      `watched, not archived: deleted …`, `curator_actions_total{action="movie_deleted"}`). Kept: movies tagged
      `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 7), movies Radarr doesn't
-     manage (the archive), other users' folders, and a movie that is playing when it comes due. Movies are matched by
+     manage (the archive), other users' folders, and a movie that is playing when it comes due (also while Plex or
+     Jellyfin, if configured, doesn't answer that check: it waits until both do, however long). Movies are matched by
      TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title and year. Queued movies
      count as watched for the upgrade search. The watched poll includes movies then.
    - **Only the owner's viewing deletes** (`WATCHERS`): a file in a user's folder (`USER_FOLDERS`) is deleted only after
@@ -108,7 +109,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    release (the app's own ranking). With no file and nothing approved after `UPGRADE_FALLBACK`, the requirement is
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
-   Jellyfin played movies) and files playing in Jellyfin/Plex are skipped; at most `UPGRADE_MAX_SEARCHES` per run.
+   Jellyfin played movies) and files playing in Jellyfin/Plex are skipped (while one of them doesn't answer: every item
+   that has a file; missing ones are still searched); at most `UPGRADE_MAX_SEARCHES` per run.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
    schedule; the other app's are searched as usual.
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per

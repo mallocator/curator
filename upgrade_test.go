@@ -327,6 +327,35 @@ func TestUpgradeSearchKeepsRecordsWhenAListFails(t *testing.T) {
 	}
 }
 
+// upgradeApp returns an app whose Sonarr has these calendar and missing episodes and finds no releases, and the
+// episode ids it was asked to search for.
+func upgradeApp(t *testing.T, now time.Time, calendar, missing []map[string]any) (*App, *[]string) {
+	t.Helper()
+	searched := &[]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/qualityprofile":
+			json.NewEncoder(w).Encode([]map[string]any{{"id": 4, "cutoffFormatScore": 200}})
+		case "/api/v3/calendar":
+			json.NewEncoder(w).Encode(calendar)
+		case "/api/v3/wanted/missing":
+			json.NewEncoder(w).Encode(map[string]any{"records": missing})
+		case "/api/v3/queue":
+			json.NewEncoder(w).Encode(map[string]any{"records": []any{}})
+		case "/api/v3/release":
+			*searched = append(*searched, r.URL.Query().Get("episodeId"))
+			json.NewEncoder(w).Encode([]any{})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a := newTestApp(t)
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow, a.Config.UpgradeFallback, a.Config.UpgradeMaxSearches = 14*24*time.Hour, 48*time.Hour, 6
+	a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
+	a.Sonarr = NewSonarr(srv.URL, "k")
+	return a, searched
+}
+
 func TestUpgradeSkipsEpisodesPlayedInJellyfin(t *testing.T) {
 	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
 	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -341,35 +370,41 @@ func TestUpgradeSkipsEpisodesPlayedInJellyfin(t *testing.T) {
 		}
 	}))
 	defer jf.Close()
-	var searched []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ep := func(id, e int) map[string]any {
-			return map[string]any{"id": id, "seasonNumber": 38, "episodeNumber": e, "airDateUtc": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
-				"monitored": true, "hasFile": false, "series": map[string]any{"title": "The Simpsons", "qualityProfileId": 4}}
-		}
-		switch r.URL.Path {
-		case "/api/v3/qualityprofile":
-			json.NewEncoder(w).Encode([]map[string]any{{"id": 4, "cutoffFormatScore": 200}})
-		case "/api/v3/calendar":
-			json.NewEncoder(w).Encode([]any{})
-		case "/api/v3/wanted/missing":
-			json.NewEncoder(w).Encode(map[string]any{"records": []map[string]any{ep(1, 2), ep(2, 3)}})
-		case "/api/v3/queue":
-			json.NewEncoder(w).Encode(map[string]any{"records": []any{}})
-		case "/api/v3/release":
-			searched = append(searched, r.URL.Query().Get("episodeId"))
-			json.NewEncoder(w).Encode([]any{})
-		}
-	}))
-	defer srv.Close()
-	a := newTestApp(t)
-	a.Now = func() time.Time { return now }
-	a.Config.UpgradeWindow, a.Config.UpgradeFallback, a.Config.UpgradeMaxSearches = 14*24*time.Hour, 48*time.Hour, 6
-	a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
-	a.Sonarr = NewSonarr(srv.URL, "k")
+	ep := func(id, e int) map[string]any {
+		return map[string]any{"id": id, "seasonNumber": 38, "episodeNumber": e, "airDateUtc": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
+			"monitored": true, "hasFile": false, "series": map[string]any{"title": "The Simpsons", "qualityProfileId": 4}}
+	}
+	a, searched := upgradeApp(t, now, nil, []map[string]any{ep(1, 2), ep(2, 3)})
 	a.Jellyfin = NewJellyfin(jf.URL, "k")
 	a.UpgradeSearch()
-	if strings.Join(searched, ",") != "2" {
-		t.Errorf("searched %v, want only S38E03 (S38E02 was played: watched and deleted, not fetched again)", searched)
+	if strings.Join(*searched, ",") != "2" {
+		t.Errorf("searched %v, want only S38E03 (S38E02 was played: watched and deleted, not fetched again)", *searched)
+	}
+}
+
+// While a server doesn't say what it plays, an upgrade could replace the file being watched; a missing one can't be.
+func TestUpgradeSearchWithoutPlayingCheck(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	status := http.StatusServiceUnavailable
+	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(`{"MediaContainer":{"size":0}}`))
+	}))
+	defer px.Close()
+	ep := func(id int, f map[string]any) map[string]any {
+		return map[string]any{"id": id, "seasonNumber": 2, "episodeNumber": id, "airDateUtc": now.Add(-20 * time.Hour).Format(time.RFC3339),
+			"monitored": true, "hasFile": f != nil, "episodeFile": f, "series": map[string]any{"title": "Dark Matter", "qualityProfileId": 4}}
+	}
+	withFile := ep(1, map[string]any{"path": "/tv/S02E01.mkv", "customFormatScore": -490})
+	a, searched := upgradeApp(t, now, []map[string]any{withFile, ep(2, nil)}, nil)
+	a.Plex = NewPlex(px.URL, "/data")
+	a.UpgradeSearch()
+	if strings.Join(*searched, ",") != "2" {
+		t.Fatalf("no answer: searched %v, want only the missing episode 2", *searched)
+	}
+	status = http.StatusOK
+	a.UpgradeSearch()
+	if strings.Join(*searched, ",") != "2,1" {
+		t.Fatalf("answered: searched %v, want episode 1 right after", *searched)
 	}
 }

@@ -16,9 +16,10 @@ import (
 // them (WATCHERS, owners.go). Kept instead:
 //   - movies tagged MOVIE_ARCHIVE_TAG or ♥'d by JELLYFIN_ARCHIVE_USERS (ArchiveMovies copies those to the archive),
 //   - movies Radarr doesn't manage (the archive, manual downloads),
-//   - a movie that is playing when it comes due (retried on the next run).
+//   - a movie that is playing when it comes due, or while Jellyfin or Plex doesn't say what it plays (retried on the
+//     next run).
 
-// errPlaying keeps a queue entry without counting a failed attempt: the file is being played right now.
+// errPlaying keeps a queue entry without counting a failed attempt: the file is being played right now, or may be.
 var errPlaying = errors.New("playing right now")
 
 // movieDeleteUser reports whether user (a USER_FOLDERS key) has movie deletion on.
@@ -102,7 +103,12 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 	if keep, err := a.ownerKeeps(it, path); keep {
 		return err == nil, err
 	}
-	if a.playingFiles()[strings.ToLower(filepath.Base(path))] {
+	playing, err := a.playingFiles()
+	if err != nil {
+		log.Printf("%s: can't tell whether it is playing, trying again later: %v", it, err)
+		return false, errPlaying
+	}
+	if playing[strings.ToLower(filepath.Base(path))] {
 		return false, errPlaying
 	}
 	if err := a.deletable(path); err != nil {
