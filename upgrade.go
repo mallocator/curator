@@ -29,6 +29,7 @@ import (
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
 //   - watched items (grace queue, Jellyfin played marks) and files being played are skipped (all files while
 //     Jellyfin or Plex doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
+//   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
 //   - groups whose imports measured starved (imports.go) are passed over when the app approved another release.
 
 type arrRelease struct {
@@ -209,6 +210,16 @@ type upgradeRecord struct {
 	FirstSeen  time.Time `json:"first_seen"`
 	LastSearch time.Time `json:"last_search,omitzero"`
 	Searches   int       `json:"searches,omitempty"`
+	Failures   int       `json:"failures,omitempty"` // searches or grabs in a row the app didn't answer (errOutage)
+}
+
+// wait returns how long after LastSearch the item is due again: the usual interval, or less after an outage. The wait
+// doubles with each failure, so items that keep failing don't take the slots of the others on every run.
+func (r upgradeRecord) wait(every time.Duration) time.Duration {
+	if r.Failures == 0 {
+		return every
+	}
+	return min(every, 30*time.Minute<<min(r.Failures-1, 10))
 }
 
 // upgradeLog persists when each item was first seen and last searched (UPGRADE_STATE_FILE).
@@ -314,7 +325,7 @@ func (a *App) UpgradeSearch() {
 		switch {
 		case it.Watched, queued[it.Key], it.HasFile && (playingErr != nil || playing[strings.ToLower(it.File)]):
 			continue
-		case !rec.LastSearch.IsZero() && now.Sub(rec.LastSearch) < every:
+		case !rec.LastSearch.IsZero() && now.Sub(rec.LastSearch) < rec.wait(every):
 			continue
 		}
 		due = append(due, it)
@@ -337,9 +348,13 @@ func (a *App) UpgradeSearch() {
 		}
 		rec := ul.items[it.Key]
 		rec.LastSearch, rec.Searches = now, rec.Searches+1
-		ul.items[it.Key] = rec
 		fallback := !it.HasFile && now.Sub(later(it.Since, rec.FirstSeen)) >= a.Config.UpgradeFallback
-		a.upgradeOne(apps[it.App], it, fallback)
+		if err := a.upgradeOne(apps[it.App], it, fallback); errors.Is(err, errOutage) {
+			rec.Failures++
+		} else {
+			rec.Failures = 0
+		}
+		ul.items[it.Key] = rec
 	}
 	ul.save()
 }
@@ -351,13 +366,14 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-// upgradeOne searches for one item and grabs what the app approves, or the fallback.
-func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) {
+// upgradeOne searches for one item and grabs what the app approves, or the fallback. The error is that of a failed
+// search or grab, already logged.
+func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) error {
 	metrics.Inc("curator_upgrade_searches_total", "app", strings.ToLower(it.App))
 	rs, err := app.Releases(it.Query)
 	if err != nil {
 		log.Printf("Upgrades (%s): searching %s: %v", it.App, it.Name, err)
-		return
+		return err
 	}
 	var pick arrRelease
 	reason := ""
@@ -393,19 +409,20 @@ func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) {
 	}
 	if reason == "" {
 		a.debugf("Upgrades (%s): %s (%s): nothing better among %d releases", it.App, it.Name, it.state(), len(rs))
-		return
+		return nil
 	}
 	if a.Config.DryRun {
 		log.Printf("[dry run] Upgrades (%s): would grab %s for %s (%s, score %d)", it.App, pick.Title, it.Name, it.state(), pick.CustomFormatScore)
-		return
+		return nil
 	}
 	if err := app.Grab(pick); err != nil {
 		log.Printf("Upgrades (%s): grabbing %s for %s: %v", it.App, pick.Title, it.Name, err)
-		return
+		return err
 	}
 	log.Printf("Upgrades (%s): grabbed %s for %s (%s -> score %d, %s, %d MB, %s)", it.App, pick.Title, it.Name, it.state(),
 		pick.CustomFormatScore, pick.Quality.Quality.Name, pick.Size>>20, pick.Indexer)
 	metrics.Inc("curator_actions_total", "action", "upgrade_grabbed", "reason", reason)
+	return nil
 }
 
 type sonarrCalendarEpisode struct {

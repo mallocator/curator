@@ -124,7 +124,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    Jellyfin played movies) and files playing in Jellyfin/Plex are skipped (while one of them doesn't answer: every item
    that has a file; missing ones are still searched); at most `UPGRADE_MAX_SEARCHES` per run.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
-   schedule; the other app's are searched as usual.
+   schedule; the other app's are searched as usual. When one doesn't answer the search or the grab for an item, that
+   item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual
+   interval. Any other error waits the usual interval.
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
    the grab it came from marked failed, so the app blocklists it and searches again; a newer grab still downloading is

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -535,4 +538,136 @@ func TestUpgradeSearchAfterWindow(t *testing.T) {
 	run(a, "an hour later", "m2")
 	now = start.Add(8 * day)
 	run(a, "day 8", "m1,e1,e7")
+}
+
+// failingReleases puts a server in front of the app's Sonarr that answers searches and grabs itself: with the status
+// fail returns for the method and episode id (a grab has none), else with one approved release.
+func failingReleases(t *testing.T, a *App, searched *[]string, fail func(method, id string) int) {
+	t.Helper()
+	backend, err := url.Parse(a.Sonarr.BaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(backend)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/release" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		id := r.URL.Query().Get("episodeId")
+		if r.Method == http.MethodGet {
+			*searched = append(*searched, id)
+		}
+		if code := fail(r.Method, id); code != 0 {
+			w.WriteHeader(code)
+			return
+		}
+		json.NewEncoder(w).Encode([]arrRelease{rel("Severance.2160p", 500, true, 2160)})
+	}))
+	t.Cleanup(srv.Close)
+	a.Sonarr = NewSonarr(srv.URL, "k")
+}
+
+// lateEpisode has a file below its cutoff and is past UPGRADE_WINDOW.
+func lateEpisode(id int, now time.Time, age time.Duration) map[string]any {
+	return map[string]any{"id": id, "seasonNumber": 1, "episodeNumber": id, "airDateUtc": now.Add(-age).Format(time.RFC3339),
+		"monitored": true, "hasFile": true, "series": map[string]any{"title": "Severance", "qualityProfileId": 4},
+		"episodeFile": map[string]any{"path": fmt.Sprintf("/tv/S01E%02d.mkv", id), "customFormatScore": 100}}
+}
+
+// A search or grab Sonarr doesn't answer is tried again after 30 minutes, then after twice as long each time, at most
+// the usual interval; one it refuses waits the usual interval.
+func TestUpgradeSearchFailedSearchOrGrab(t *testing.T) {
+	const late = 168 * time.Hour
+	for _, tc := range []struct {
+		name   string
+		method string // GET searches, POST grabs
+		code   int
+		waits  []time.Duration
+	}{
+		{"search outage", http.MethodGet, http.StatusServiceUnavailable, []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour}},
+		{"grab outage", http.MethodPost, http.StatusServiceUnavailable, []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour}},
+		{"search refused", http.MethodGet, http.StatusBadRequest, []time.Duration{late, late}},
+		{"grab refused", http.MethodPost, http.StatusBadRequest, []time.Duration{late, late}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+			a, searched := upgradeApp(t, now, []map[string]any{lateEpisode(1, now, 30*24*time.Hour)}, nil)
+			a.Now = func() time.Time { return now }
+			a.Config.UpgradeLateInterval = late
+			failing := true
+			failingReleases(t, a, searched, func(method, _ string) int {
+				if failing && method == tc.method {
+					return tc.code
+				}
+				return 0
+			})
+			runs := func(when string, want int) {
+				t.Helper()
+				*searched = nil
+				a.UpgradeSearch()
+				if len(*searched) != want {
+					t.Fatalf("%s: %d searches, want %d", when, len(*searched), want)
+				}
+			}
+			runs("first run", 1)
+			for i, wait := range tc.waits {
+				now = now.Add(wait - time.Minute)
+				runs(fmt.Sprintf("just before wait %d (%s)", i+1, wait), 0)
+				now = now.Add(time.Minute)
+				failing = i < len(tc.waits)-1
+				runs(fmt.Sprintf("after wait %d (%s)", i+1, wait), 1)
+			}
+			now = now.Add(late - time.Minute) // the last search worked: back to the usual interval
+			runs("just before the usual interval", 0)
+			now = now.Add(time.Minute)
+			runs("after the usual interval", 1)
+		})
+	}
+}
+
+// The wait after a failure never exceeds the item's usual interval.
+func TestUpgradeRetryWait(t *testing.T) {
+	for _, tc := range []struct {
+		failures    int
+		every, want time.Duration
+	}{
+		{0, 24 * time.Hour, 24 * time.Hour},
+		{1, 24 * time.Hour, 30 * time.Minute},
+		{3, 24 * time.Hour, 2 * time.Hour},
+		{7, 24 * time.Hour, 24 * time.Hour},
+		{1000, 168 * time.Hour, 168 * time.Hour},
+		{2, 30 * time.Minute, 30 * time.Minute},
+	} {
+		if got := (upgradeRecord{Failures: tc.failures}).wait(tc.every); got != tc.want {
+			t.Errorf("%d failures, every %s: wait %s, want %s", tc.failures, tc.every, got, tc.want)
+		}
+	}
+}
+
+// The newest items come first; when they fail on every run, the older ones still get their turn.
+func TestUpgradeSearchFailingItemsLeaveSlots(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	var eps []map[string]any
+	for id := 1; id <= 12; id++ { // 1 is the newest
+		eps = append(eps, lateEpisode(id, now, time.Duration(30+id)*24*time.Hour))
+	}
+	a, searched := upgradeApp(t, now, eps, nil)
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeLateInterval, a.Config.UpgradeMaxSearches = 168*time.Hour, 2
+	failingReleases(t, a, searched, func(_, id string) int {
+		if n, _ := strconv.Atoi(id); n >= 1 && n <= 8 { // more than fit in the runs of the first wait
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	for range 24 { // 4 hours of runs
+		a.UpgradeSearch()
+		now = now.Add(10 * time.Minute)
+	}
+	for _, id := range []string{"9", "10", "11", "12"} {
+		if !slices.Contains(*searched, id) {
+			t.Errorf("episode %s never searched: %v", id, *searched)
+		}
+	}
 }
