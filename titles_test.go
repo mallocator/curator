@@ -107,6 +107,41 @@ func TestAmbiguousListedNameIsLogged(t *testing.T) {
 	}
 }
 
+// ARCHIVE_SHOWS=One Piece fits both shows, so it is ignored and the watched show's own Sonarr tag decides.
+func TestAmbiguousArchiveEntryFallsBackToTag(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tag     int
+		deleted bool
+	}{
+		"tagged delete": {7, true},
+		"no tag":        {0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, fs := appWithShows(t, testShow{title: "One Piece", year: 1999}, testShow{title: "One Piece (2023)", year: 2023, tag: tc.tag})
+			fs.episodes[2] = nil // Sonarr has no file for the watched show
+			dl := t.TempDir()
+			a.Config.SearchDirs, a.Config.ArchiveShows = []string{dl}, []string{"One Piece"}
+			plain, dated := filepath.Join(dl, "One.Piece.1999.S01E01.mkv"), filepath.Join(dl, "One.Piece.2023.S01E01.mkv")
+			writeTestFile(t, plain, "x")
+			writeTestFile(t, dated, "x")
+			watch(a, "One Piece (2023)", 1, 1, 25*time.Hour)
+			a.ProcessDue()
+			if _, err := os.Stat(dated); os.IsNotExist(err) != tc.deleted {
+				t.Errorf("the watched show's file: %v, want deleted=%v", err, tc.deleted)
+			}
+			if _, err := os.Stat(plain); err != nil {
+				t.Errorf("the 1999 file went: %v", err)
+			}
+			if len(fs.deleted) != 0 {
+				t.Errorf("deleted in Sonarr: %v", fs.deleted)
+			}
+			if _, err := os.Stat(a.Config.ArchiveDir); !os.IsNotExist(err) {
+				t.Errorf("something was archived: %v", err)
+			}
+		})
+	}
+}
+
 func TestArchiveKeepsSameNamedShowsApart(t *testing.T) {
 	for _, reversed := range []bool{false, true} {
 		shows := []testShow{{title: "One Piece", year: 1999, tag: 8}, {title: "One Piece (2023)", year: 2023, tag: 8}}
