@@ -45,6 +45,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      accounts that report viewings to `USER_FOLDERS` keys: Jellyfin user names, Plex account titles (webhook) and
      `owner` (the Plex poll). Archiving (keeps a copy), files outside every user folder and queue entries from before
      v2.17 keep the old rule (any viewing counts), as does everything while `WATCHERS` is empty.
+   - **When it fails**: an item that can't be handled (e.g. the archive refuses the copy) is tried again every
+     `CHECK_INTERVAL`, 24 times, then dropped from the queue and its file stays (log `giving up`,
+     `curator_actions_total{action="cleanup_gave_up"}`). Checks while Sonarr, Radarr, Jellyfin or the archive importer
+     isn't answering (no connection, timeout, 5xx) don't count: the item waits until the app is back. A 500 to the
+     delete itself does count.
 4. **Per-user folders**: Seerr tags each request with the requester (`2-alice`). With `USER_FOLDERS`
    (`2-alice=/downloads/alice,1-mallox=/downloads/ravi`; keys are Seerr's tag labels `<user id>-<name>`):
    - shows and movies carrying a user tag are moved through Sonarr/Radarr (`moveFiles=true`) into `<folder>/tv` or
@@ -221,7 +226,7 @@ access; it does not contain a compromise of the importer itself or of the Docker
 - `GET /pending`: the queue. `GET /healthz`: liveness.
 - `GET /metrics`: Prometheus metrics. Counters since start: `curator_watched_total{source}`,
   `curator_actions_total{action}` (episode_deleted, episode_archived, file_deleted, file_archived, movie_archived,
-  movie_deleted, kept_not_owner, torrent_swept, download_rejected with `reason` stalled/unusable, download_rescanned
+  movie_deleted, kept_not_owner, cleanup_gave_up, torrent_swept, download_rejected with `reason` stalled/unusable, download_rescanned
   with `reason` moved, upgrade_grabbed with `reason` new/upgrade/fallback, import_mislabeled, routed, tagged,
   seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up), `curator_freed_bytes_total`,
   `curator_upgrade_searches_total{app}`, `curator_watched_poll_held_total`, `curator_watched_poll_stale_total`.

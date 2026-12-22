@@ -312,6 +312,10 @@ func requestArchiveCopy(socket, src, dst string, size int64) error {
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return outage(err) // the importer isn't running; a copy that fails later is about this file
+		}
 		return err
 	}
 	defer resp.Body.Close()

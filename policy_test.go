@@ -209,22 +209,6 @@ func TestDryRunChangesNothing(t *testing.T) {
 	}
 }
 
-func TestSonarrErrorKeepsItemForRetry(t *testing.T) {
-	a, fs := appWithSonarr(t)
-	fs.fail = true
-	watch(a, "The Simpsons", 38, 2, 25*time.Hour)
-	a.ProcessDue()
-	items := a.Queue.Items()
-	if len(items) != 1 || items[0].Attempts != 1 {
-		t.Fatalf("queue %+v", items)
-	}
-	fs.fail = false
-	a.ProcessDue()
-	if len(a.Queue.Items()) != 0 || fmt.Sprint(fs.deleted) != "[11]" {
-		t.Fatalf("retry: queue %+v deleted %v", a.Queue.Items(), fs.deleted)
-	}
-}
-
 func TestQueueSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pending.json")

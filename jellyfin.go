@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -34,13 +33,17 @@ func (j *Jellyfin) get(path string, out any) error {
 	req.Header.Set("Authorization", fmt.Sprintf("MediaBrowser Token=%q", j.APIKey))
 	resp, err := j.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("jellyfin GET %s: %w", path, err)
+		return outage(fmt.Errorf("jellyfin GET %s: %w", path, err))
 	}
 	defer resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
-		return fmt.Errorf("jellyfin GET %s: %s", path, resp.Status)
+		err := fmt.Errorf("jellyfin GET %s: %s", path, resp.Status)
+		if isOutageStatus(http.MethodGet, resp.StatusCode) {
+			return outage(err)
+		}
+		return err
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return decodeAnswer(resp.Body, out)
 }
 
 // allMovies lists every movie in every library. It asks as an administrator: without a user, /Items returns only

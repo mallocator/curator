@@ -95,15 +95,19 @@ func (s *Arr) do(method, path string, body any, out any) error {
 	}
 	resp, err := s.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s %s: %w", s.BaseURL, method, path, err)
+		return outage(fmt.Errorf("%s %s %s: %w", s.BaseURL, method, path, err))
 	}
 	defer resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return fmt.Errorf("%s %s %s: %s %s", s.BaseURL, method, path, resp.Status, bytes.TrimSpace(msg))
+		err := fmt.Errorf("%s %s %s: %s %s", s.BaseURL, method, path, resp.Status, bytes.TrimSpace(msg))
+		if isOutageStatus(method, resp.StatusCode) {
+			return outage(err)
+		}
+		return err
 	}
 	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
+		return decodeAnswer(resp.Body, out)
 	}
 	return nil
 }
