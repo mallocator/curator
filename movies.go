@@ -12,11 +12,12 @@ import (
 )
 
 // Movies tagged MOVIE_ARCHIVE_TAG (default "archive") in Radarr, or marked as favourite in Jellyfin by one of
-// JELLYFIN_ARCHIVE_USERS, go into the archive: the movie file and its subtitles
-// are copied into MOVIE_ARCHIVE_DIR (Video/Movies, one flat folder) under the archive name (archive_names.go:
-// "<Title> (<Year>) [labels]", continuing the owner's series numbering), then the movie is deleted in Radarr with its
-// download files and an import exclusion, so no list adds it again. A film that already has a version in the archive
-// gets its versions merged in Jellyfin once Jellyfin has scanned the new file.
+// JELLYFIN_ARCHIVE_USERS, go into the archive: the movie file and its subtitles are copied into MOVIE_ARCHIVE_DIR
+// (Video/Movies, one flat folder) under the archive name (archive_names.go: "<Title> (<Year>) [labels]", continuing
+// the owner's series numbering), then the movie is deleted in Radarr with its download files and an import
+// exclusion, so no list adds it again. A movie that is playing, or while Jellyfin or Plex doesn't say what it plays,
+// waits for a later run. A film that already has a version in the archive gets its versions merged in Jellyfin once
+// Jellyfin has scanned the new file.
 
 var subtitleExts = []string{".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt"}
 
@@ -270,6 +271,7 @@ func (a *App) ArchiveMovies() {
 		log.Printf("Archive: %v", err)
 		return
 	}
+	var playing map[string]bool // asked once per run, when there is a movie to archive
 	for _, m := range movies {
 		why := "tagged " + a.Config.MovieArchiveTag
 		switch {
@@ -288,6 +290,17 @@ func (a *App) ArchiveMovies() {
 			log.Printf("Archive: refusing %s: %v", name, err)
 			continue
 		}
+		if playing == nil {
+			if playing, err = a.playingFiles(); err != nil {
+				log.Printf("Archive: can't tell what is playing, trying again later: %v", err)
+				return
+			}
+		}
+		file := strings.ToLower(filepath.Base(m.MovieFile.Path))
+		if playing[file] {
+			log.Printf("Archive: %s is playing, trying again later", name)
+			continue
+		}
 		files, err := movieFiles(m.MovieFile.Path)
 		if err != nil {
 			log.Printf("Archive: %s: %v", name, err)
@@ -304,6 +317,14 @@ func (a *App) ArchiveMovies() {
 		}
 		if err := copyToArchive(files, filepath.Join(a.Config.MovieArchiveDir, stem)); err != nil {
 			log.Printf("Archive: %s: %v", name, err)
+			continue
+		}
+		// The copy can take minutes: ask again before the file goes. The next run finds the copy (archivedCopy).
+		if now, err := a.playingFiles(); err != nil {
+			log.Printf("Archive: %s copied, but can't tell whether it is playing, removing it later: %v", name, err)
+			continue
+		} else if now[file] {
+			log.Printf("Archive: %s copied, but it is playing, removing it later", name)
 			continue
 		}
 		if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=true&addImportExclusion=true", m.ID), nil, nil); err != nil {

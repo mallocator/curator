@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,7 +53,9 @@ func movieApp(t *testing.T) (*App, *fakeRadarrMovies, string) {
 			if r.URL.Query().Get("deleteFiles") != "true" || r.URL.Query().Get("addImportExclusion") != "true" {
 				t.Errorf("delete query %s", r.URL.RawQuery)
 			}
-			f.deleted = append(f.deleted, strings.TrimPrefix(r.URL.Path, "/api/v3/movie/"))
+			id := strings.TrimPrefix(r.URL.Path, "/api/v3/movie/")
+			f.deleted = append(f.deleted, id)
+			f.movies = slices.DeleteFunc(f.movies, func(m map[string]any) bool { return fmt.Sprint(m["id"]) == id })
 		default:
 			http.NotFound(w, r)
 		}

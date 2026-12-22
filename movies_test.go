@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,6 +144,8 @@ func TestArchiveMoviesFromJellyfinFavorites(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{{"ProviderIds": map[string]string{"Tmdb": "949"}}}})
 		case r.URL.Path == "/Users/u2/Items":
 			json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{{"ProviderIds": map[string]string{"Tmdb": "1"}}}})
+		case r.URL.Path == "/Sessions":
+			w.Write([]byte("[]"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -298,5 +301,102 @@ func TestArchivedCopyMatchesContentUnderAnyName(t *testing.T) {
 	check("Dune (2021)")
 	if got, err := archivedCopy(filepath.Join(dir, "missing"), src, "Dune (2021)"); got != "" || err != nil {
 		t.Errorf("missing archive: got %q err=%v", got, err)
+	}
+}
+
+// playerServer is a Jellyfin or Plex whose playing check answers what sessions returns; mallox's Jellyfin favourite is
+// "Her Film".
+func playerServer(t *testing.T, a *App, kind string, sessions func() (status int, playing string)) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			fmt.Fprint(w, `[{"Id":"u1","Name":"mallox"}]`)
+		case "/Users/u1/Items":
+			fmt.Fprint(w, `{"Items":[{"ProviderIds":{"Tmdb":"333"}}]}`)
+		case "/Sessions":
+			status, file := sessions()
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `[{"NowPlayingItem":{"Path":%q}}]`, file)
+		case "/status/sessions":
+			status, file := sessions()
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"file":%q}]}]}]}}`, file)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	if kind == "plex" {
+		a.Plex = NewPlex(srv.URL, "/data")
+		return
+	}
+	a.Jellyfin = NewJellyfin(srv.URL, "k")
+	a.Config.JellyfinArchiveUsers = []string{"mallox"}
+}
+
+// A movie marked for the archive stays, uncopied, while it is playing or a server doesn't say what it plays.
+func TestArchiveMoviesWaitsWhilePlaying(t *testing.T) {
+	cases := []struct {
+		name, server, playing string
+		status                int
+		first, last           []string // movies removed from Radarr while it waits, and after a run with nothing playing
+	}{
+		{"tagged, playing in Jellyfin", "jellyfin", "/data/Keeper (2025).mkv", http.StatusOK, []string{"3"}, []string{"3", "2"}},
+		{"tagged, playing in Plex", "plex", "/data/Keeper (2025).mkv", http.StatusOK, nil, []string{"2"}},
+		{"favourite, playing in Jellyfin", "jellyfin", "/data/Her Film (2024).mkv", http.StatusOK, []string{"2"}, []string{"2", "3"}},
+		{"Jellyfin doesn't answer", "jellyfin", "", http.StatusServiceUnavailable, nil, []string{"2", "3"}},
+		{"Plex doesn't answer", "plex", "", http.StatusServiceUnavailable, nil, []string{"2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a, f, dl := movieApp(t)
+			writeTestFile(t, filepath.Join(dl, "alice/movies/Her Film (2024)/Her Film (2024).mkv"), "her film")
+			a.Config.MovieArchiveDir = t.TempDir()
+			status, playing := c.status, c.playing
+			playerServer(t, a, c.server, func() (int, string) { return status, playing })
+			check := func(when string, want []string) {
+				t.Helper()
+				a.ArchiveMovies()
+				if f.deletedIDs() != strings.Join(want, ",") {
+					t.Fatalf("%s: removed %q from Radarr, want %v", when, f.deletedIDs(), want)
+				}
+				if entries, _ := os.ReadDir(a.Config.MovieArchiveDir); len(entries) != len(want) {
+					t.Fatalf("%s: archive holds %v, want %d movie(s)", when, entries, len(want))
+				}
+			}
+			check("waiting", c.first)
+			status, playing = http.StatusOK, "/data/Something else.mkv"
+			check("nobody plays it", c.last)
+		})
+	}
+}
+
+// The copy takes minutes: a movie that starts playing meanwhile keeps its file, and the next run finishes the move
+// with the copy it made.
+func TestArchiveMoviesPlayingStartsDuringCopy(t *testing.T) {
+	for _, during := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(during), func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			a.Config.MovieArchiveDir = t.TempDir()
+			stopped := false
+			playerServer(t, a, "plex", func() (int, string) {
+				if _, err := os.Stat(filepath.Join(a.Config.MovieArchiveDir, "Keeper (2025).mkv")); err != nil || stopped {
+					return http.StatusOK, ""
+				}
+				return during, "/data/Keeper (2025).mkv"
+			})
+			a.ArchiveMovies()
+			wantArchive(t, a, "Keeper (2025).mkv=movie")
+			if f.deletedIDs() != "" {
+				t.Fatalf("removed %q from Radarr while it plays", f.deletedIDs())
+			}
+			stopped = true
+			a.ArchiveMovies()
+			wantArchive(t, a, "Keeper (2025).mkv=movie")
+			if f.deletedIDs() != "2" {
+				t.Errorf("removed %q from Radarr, want 2", f.deletedIDs())
+			}
+		})
 	}
 }
