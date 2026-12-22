@@ -76,6 +76,14 @@ func (s *Arr) TagMap() (map[int]string, error) {
 	return m, nil
 }
 
+// arrStatusError is an answer from Sonarr/Radarr with a status other than 2xx.
+type arrStatusError struct {
+	Code int
+	msg  string
+}
+
+func (e *arrStatusError) Error() string { return e.msg }
+
 func (s *Arr) do(method, path string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {
@@ -100,7 +108,7 @@ func (s *Arr) do(method, path string, body any, out any) error {
 	defer resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		err := fmt.Errorf("%s %s %s: %s %s", s.BaseURL, method, path, resp.Status, bytes.TrimSpace(msg))
+		err := &arrStatusError{Code: resp.StatusCode, msg: fmt.Sprintf("%s %s %s: %s %s", s.BaseURL, method, path, resp.Status, bytes.TrimSpace(msg))}
 		if isOutageStatus(method, resp.StatusCode) {
 			return outage(err)
 		}

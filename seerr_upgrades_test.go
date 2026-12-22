@@ -58,6 +58,7 @@ type fakeUpgradeEnv struct {
 	deleted     []string
 	tagsCreated []string
 	versions    []map[string]any // jellyfin media sources
+	fail        map[string]int   // path -> status it answers with instead
 }
 
 func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
@@ -69,6 +70,10 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if code := env.fail[p]; code != 0 {
+			http.Error(w, "down", code)
+			return
+		}
 		switch {
 		case p == "/api/v1/issue":
 			write(map[string]any{"pageInfo": map[string]any{"results": len(env.issues)}, "results": env.issues})
@@ -247,5 +252,70 @@ func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 	}
 	if st := a.seerrUpgradeLog().items[9].Stage; st != "closed" {
 		t.Errorf("stage %q", st)
+	}
+}
+
+func TestSeerrUpgradeWaitsForJellyfinVersions(t *testing.T) {
+	for _, path := range []string{"/Users", "/Users/admin/Items"} {
+		t.Run(path, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.versions = []map[string]any{{"Size": 8 << 30, "MediaStreams": []map[string]any{{"Type": "Video", "Height": 800, "Width": 1920}}}}
+			env.releases = []arrRelease{upRel("FaceOff.720p", 720, 3, true), upRel("FaceOff.2160p", 2160, 25, true)}
+			env.fail = map[string]int{path: http.StatusServiceUnavailable}
+
+			a.SeerrUpgrades()
+			rec := a.seerrUpgradeLog().items[5]
+			if len(env.grabbed) != 0 || len(env.comments) != 0 || rec.Stage != "searching" {
+				t.Fatalf("versions unknown: grabbed %v comments %v stage %q", env.grabbed, env.comments, rec.Stage)
+			}
+
+			env.fail = nil
+			*now = now.Add(15 * time.Minute)
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 1 || env.grabbed[0] != "FaceOff.2160p" || rec.Stage != "grabbed" || !rec.Added {
+				t.Errorf("next run: grabbed %v record %+v, want the 2160p release", env.grabbed, rec)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeWithoutKnownVersions(t *testing.T) {
+	for name, setup := range map[string]func(*App){
+		"jellyfin knows none":     func(*App) {},
+		"jellyfin not configured": func(a *App) { a.Jellyfin = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, _ := newUpgradeApp(t, srv.URL)
+			setup(a)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.releases = []arrRelease{upRel("FaceOff.720p", 720, 3, true)}
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 1 || len(env.comments) != 1 || !strings.Contains(env.comments[0], "current: unknown") {
+				t.Errorf("grabbed %v comments %v, want the first approved release", env.grabbed, env.comments)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeOnlyStatus404IsDone(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, _ := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	rec := &seerrUpgradeRecord{Tmdb: 754, Title: "Face/Off (1997)", Stage: "grabbed", RadarrID: 1404, GrabbedAt: a.now(), Release: "FaceOff.2160p"}
+	a.seerrUpgradeLog().items[5] = rec
+
+	env.fail = map[string]int{"/api/v3/movie/1404": http.StatusServiceUnavailable}
+	a.SeerrUpgrades()
+	if len(env.comments) != 0 || len(env.resolved) != 0 || rec.Stage != "grabbed" {
+		t.Fatalf("Radarr down: comments %v resolved %v stage %q", env.comments, env.resolved, rec.Stage)
+	}
+
+	env.fail = nil // the movie isn't in Radarr: a real 404
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || rec.Stage != "done" {
+		t.Errorf("movie left Radarr: resolved %v stage %q", env.resolved, rec.Stage)
 	}
 }

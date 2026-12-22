@@ -127,7 +127,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    higher resolution, or the same at 1.5x the size. The archive step then copies it next to the old version (nothing in
    the archive is replaced) and Jellyfin merges them. Each step is an issue comment; the issue is resolved when the new
    version is in the archive. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
-   restores Radarr; closing the issue stops it too. Movies only.
+   restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, nothing is grabbed and
+   the next run tries again; only a 404 from Radarr counts as the movie having left it. Movies only.
 
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside

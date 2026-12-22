@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -306,10 +307,10 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	rec.Title, rec.RadarrID, rec.Added = fmt.Sprintf("%s (%d)", m.Title, m.Year), m.ID, rec.Added || added
 	var have []mediaVersion
 	if a.Jellyfin != nil {
-		if vs, err := a.Jellyfin.MovieVersions(is.Media.TmdbID, a.Config.MovieArchiveHostPath); err == nil {
-			have = vs
-		} else {
-			log.Printf("Seerr upgrades: %s: jellyfin versions: %v", rec.Title, err)
+		// without the versions any release would look better; LastSearch stays, so the next run tries again
+		if have, err = a.Jellyfin.MovieVersions(is.Media.TmdbID, a.Config.MovieArchiveHostPath); err != nil {
+			log.Printf("Seerr upgrades: %s: jellyfin versions: %v (trying again next run)", rec.Title, err)
+			return
 		}
 	}
 	if m.HasFile && m.MovieFile != nil {
@@ -357,7 +358,8 @@ func describeHave(v mediaVersion, ok bool) string {
 func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) {
 	var m radarrMovie
 	err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie/%d", rec.RadarrID), nil, &m)
-	if err != nil && strings.Contains(err.Error(), "404") {
+	var status *arrStatusError
+	if errors.As(err, &status) && status.Code == http.StatusNotFound {
 		log.Printf("Seerr upgrades: %s is in the archive; resolving issue %d", rec.Title, is.ID)
 		a.seerrComment(is.ID, fmt.Sprintf("Done: the new version of %s (%s) is in the archive next to the old one; Jellyfin shows both as versions of the film. Delete the old file whenever you like.", rec.Title, rec.Release))
 		if err := a.Seerr.ResolveIssue(is.ID); err != nil {
