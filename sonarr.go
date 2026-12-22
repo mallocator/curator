@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -168,16 +169,28 @@ func (s *Sonarr) TagLabels(ids []int) ([]string, error) {
 }
 
 func (s *Sonarr) FindEpisode(seriesID, season, episode int) (*SonarrEpisode, error) {
+	ep, _, err := s.FindEpisodeAndFileMates(seriesID, season, episode)
+	return ep, err
+}
+
+// FindEpisodeAndFileMates also returns the IDs of all episodes in the episode's file, its own included: a double
+// episode (S01E01-E02) is one file. Sonarr keeps a file's episodes within one season. Without a file there are none.
+func (s *Sonarr) FindEpisodeAndFileMates(seriesID, season, episode int) (*SonarrEpisode, []int, error) {
 	var eps []SonarrEpisode
 	if err := s.do("GET", fmt.Sprintf("/api/v3/episode?seriesId=%d&seasonNumber=%d", seriesID, season), nil, &eps); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for i := range eps {
-		if eps[i].SeasonNumber == season && eps[i].EpisodeNumber == episode {
-			return &eps[i], nil
+	i := slices.IndexFunc(eps, func(e SonarrEpisode) bool { return e.SeasonNumber == season && e.EpisodeNumber == episode })
+	if i < 0 {
+		return nil, nil, nil
+	}
+	var inFile []int
+	for _, e := range eps {
+		if e.EpisodeFileID != 0 && e.EpisodeFileID == eps[i].EpisodeFileID {
+			inFile = append(inFile, e.ID)
 		}
 	}
-	return nil, nil
+	return &eps[i], inFile, nil
 }
 
 func (s *Sonarr) EpisodeFile(id int) (*SonarrEpisodeFile, error) {
@@ -192,8 +205,8 @@ func (s *Sonarr) DeleteEpisodeFile(id int) error {
 	return s.do("DELETE", fmt.Sprintf("/api/v3/episodefile/%d", id), nil, nil)
 }
 
-func (s *Sonarr) Unmonitor(episodeID int) error {
-	return s.do("PUT", "/api/v3/episode/monitor", map[string]any{"episodeIds": []int{episodeID}, "monitored": false}, nil)
+func (s *Sonarr) Unmonitor(episodeIDs []int) error {
+	return s.do("PUT", "/api/v3/episode/monitor", map[string]any{"episodeIds": episodeIDs, "monitored": false}, nil)
 }
 
 func isSuccess(code int) bool { return code >= 200 && code < 300 }

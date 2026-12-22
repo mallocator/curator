@@ -25,6 +25,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      season folders, Sonarr's quality suffix dropped; the folder is the one Plex already has for the show's TVDB id,
      else one with the same normalised name, else Sonarr's folder name. Both
      unmonitor the episode before the delete, so Sonarr won't fetch it again; while that fails, the file stays.
+     A file with two episodes (`S01E01-E02`) goes once either is watched, and both are unmonitored.
      If Sonarr has no file for the episode (downloaded by an RSS rule before the show moved to Sonarr), the tag of a monitored show applies to the file found by name, as below
      (unmonitored shows, e.g. added by an import list, are left alone).
    - Shows **not in Sonarr** (e.g. downloaded by qBittorrent RSS rules) can be listed in `ARCHIVE_SHOWS` or

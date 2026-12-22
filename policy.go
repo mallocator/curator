@@ -71,7 +71,7 @@ func (a *App) apply(it PendingItem) (bool, error) {
 		})
 	}
 
-	ep, err := a.Sonarr.FindEpisode(series.ID, it.Season, it.Episode)
+	ep, inFile, err := a.Sonarr.FindEpisodeAndFileMates(series.ID, it.Season, it.Episode)
 	if err != nil {
 		return false, err
 	}
@@ -88,7 +88,7 @@ func (a *App) apply(it PendingItem) (bool, error) {
 			return err == nil, err
 		}
 	}
-	return a.applySonarrFile(it, ep, file, action, archiveDst)
+	return a.applySonarrFile(it, inFile, file, action, archiveDst)
 }
 
 // tagAction picks what a show's Sonarr tags ask for: "archive", "delete" or "" (neither tag set).
@@ -145,10 +145,10 @@ func (a *App) applyWithoutSonarrFile(it PendingItem, series *SonarrSeries, actio
 	})
 }
 
-// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks. The episode is unmonitored
-// before the delete: a monitored episode without a file is downloaded again. If a step fails, the later ones wait for
-// the next check, which starts over; an archive copy that is already there counts as done.
-func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
+// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks. All episodes in the file
+// (episodeIDs) are unmonitored before the delete: a monitored episode without a file is downloaded again. If a step
+// fails, the later ones wait for the next check, which starts over; an archive copy that is already there counts as done.
+func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
 	counted := "episode_deleted"
 	if action == "archive" {
 		counted = "episode_archived" // once it is finished, not per try
@@ -173,7 +173,7 @@ func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpi
 		}
 		return true, nil
 	}
-	if err := a.Sonarr.Unmonitor(ep.ID); err != nil {
+	if err := a.Sonarr.Unmonitor(episodeIDs); err != nil {
 		return false, fmt.Errorf("keeping the file until Sonarr stops monitoring the episode: %w", err)
 	}
 	if err := a.Sonarr.DeleteEpisodeFile(file.ID); err != nil {

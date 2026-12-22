@@ -42,6 +42,8 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		21: {ID: 21, Path: write("tv/Futurama/Season 11/Futurama - S11E10.mkv", "futurama!"), Size: 9},
 		31: {ID: 31, Path: write("tv/Family Guy/Season 24/Family Guy - S24E01.mkv", "fg"), Size: 2},
 		61: {ID: 61, Path: write("tv/Bob's Burgers/Season 16/Bob's Burgers - S16E05.mkv", "bob"), Size: 3},
+		71: {ID: 71, Path: write("tv/Bluey/Season 1/Bluey - S01E01-E02.mkv", "bluey"), Size: 5},
+		81: {ID: 81, Path: write("tv/Hilda/Season 1/Hilda - S01E01-E02.mkv", "hilda"), Size: 5},
 	}}
 	series := []map[string]any{
 		{"id": 1, "title": "The Simpsons", "path": "/downloads/tv/The Simpsons", "tags": []int{7}, "monitored": true},
@@ -51,12 +53,16 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		{"id": 4, "title": "Frieren", "path": "/downloads/tv/Frieren", "tags": []int{8}, "seriesType": "anime", "monitored": true},
 		{"id": 5, "title": "Grey's Anatomy", "path": "/downloads/tv/Grey's Anatomy", "tags": []int{7}}, // import list, unmonitored
 		{"id": 6, "title": "Bob's Burgers", "path": "/downloads/tv/Bob's Burgers", "tags": []int{7, 8}, "monitored": true},
+		{"id": 7, "title": "Bluey", "path": "/downloads/tv/Bluey", "tags": []int{7}, "monitored": true},
+		{"id": 8, "title": "Hilda", "path": "/downloads/tv/Hilda", "tags": []int{8}, "monitored": true},
 	}
 	episodes := map[int][]SonarrEpisode{
 		1: {{ID: 101, SeasonNumber: 38, EpisodeNumber: 2, HasFile: true, EpisodeFileID: 11}},
 		2: {{ID: 201, SeasonNumber: 11, EpisodeNumber: 10, HasFile: true, EpisodeFileID: 21}},
 		3: {{ID: 301, SeasonNumber: 24, EpisodeNumber: 1, HasFile: true, EpisodeFileID: 31}},
 		6: {{ID: 601, SeasonNumber: 16, EpisodeNumber: 5, HasFile: true, EpisodeFileID: 61}},
+		7: doubleEpisode(701, 71),
+		8: doubleEpisode(801, 81),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -123,6 +129,16 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 	return f, srv
 }
 
+// doubleEpisode is a season whose first two episodes share one file; the third has its own, the fourth has none.
+func doubleEpisode(firstID, fileID int) []SonarrEpisode {
+	return []SonarrEpisode{
+		{ID: firstID, SeasonNumber: 1, EpisodeNumber: 1, HasFile: true, EpisodeFileID: fileID},
+		{ID: firstID + 1, SeasonNumber: 1, EpisodeNumber: 2, HasFile: true, EpisodeFileID: fileID},
+		{ID: firstID + 2, SeasonNumber: 1, EpisodeNumber: 3, HasFile: true, EpisodeFileID: fileID + 1},
+		{ID: firstID + 3, SeasonNumber: 1, EpisodeNumber: 4},
+	}
+}
+
 func appWithSonarr(t *testing.T) (*App, *fakeSonarr) {
 	a := newTestApp(t)
 	fs, srv := newFakeSonarr(t, t.TempDir())
@@ -164,6 +180,32 @@ func TestArchiveCopiesThenDeletes(t *testing.T) {
 	}
 	if _, err := os.Stat(dst + ".partial"); !os.IsNotExist(err) {
 		t.Fatal("temp file left behind")
+	}
+}
+
+// One file holds two episodes: watching either half takes the file from both, so both are unmonitored. The rest of the
+// season stays monitored.
+func TestDoubleEpisodeUnmonitorsBoth(t *testing.T) {
+	for _, tc := range []struct {
+		name, series             string
+		episode                  int
+		wantDeleted, wantUnmonit string
+	}{
+		{"delete, first half", "Bluey", 1, "[71]", "[701 702]"},
+		{"delete, second half", "Bluey", 2, "[71]", "[701 702]"},
+		{"archive, first half", "Hilda", 1, "[81]", "[801 802]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fs := appWithSonarr(t)
+			watch(a, tc.series, 1, tc.episode, 25*time.Hour)
+			a.ProcessDue()
+			if fmt.Sprint(fs.deleted) != tc.wantDeleted || fmt.Sprint(fs.unmonitor) != tc.wantUnmonit {
+				t.Fatalf("deleted %v, unmonitored %v; want %s and %s", fs.deleted, fs.unmonitor, tc.wantDeleted, tc.wantUnmonit)
+			}
+			if len(a.Queue.Items()) != 0 {
+				t.Fatalf("queue %+v", a.Queue.Items())
+			}
+		})
 	}
 }
 

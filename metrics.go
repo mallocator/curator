@@ -105,7 +105,7 @@ func (a *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 func init() {
 	metrics.Help("curator_watched_total", "Finished viewings received, by source (plex, jellyfin).")
-	metrics.Help("curator_actions_total", "Actions taken: episode_deleted, episode_archived, file_deleted, file_archived, movie_archived, movie_deleted, kept_not_owner, cleanup_gave_up, torrent_swept, download_rejected, download_rescanned, upgrade_grabbed (reason new, upgrade, fallback), import_mislabeled, routed, tagged, seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up.")
+	metrics.Help("curator_actions_total", "Actions taken: episode_deleted, episode_archived, file_deleted, file_archived, movie_archived, movie_deleted, kept_not_owner, cleanup_gave_up, torrent_swept, download_rejected, download_rescanned, upgrade_grabbed (reason new, upgrade, fallback), import_mislabeled, routed, tagged, seerr_reset, seerr_upgrade_grabbed, seerr_upgrade_done, seerr_upgrade_gave_up, seerr_episode_reported, seerr_episode_grabbed, seerr_episode_replaced, seerr_episode_gave_up.")
 	metrics.Help("curator_freed_bytes_total", "Bytes deleted from the downloads share.")
 	metrics.Help("curator_pending_items", "Watched episodes waiting for their grace period.")
 	metrics.Help("curator_qbittorrent_torrents", "Torrents by qBittorrent state.")
