@@ -96,13 +96,14 @@ type Config struct {
 	WatchedBurstMax int           // more new marks than this in one poll are held, not queued
 	WatchedSeenFile string
 
-	UpgradeInterval    time.Duration // upgrade search runs (upgrade.go); 0 disables
-	UpgradeWindow      time.Duration // new episodes/movies are looked after this long
-	UpgradeFallback    time.Duration // without anything acceptable this long, the size floor (then 1080p) is relaxed
-	UpgradeMaxSearches int           // interactive searches per run (each queries every automatic indexer)
-	UpgradeStateFile   string
-	ImportMinMBPerMin  float64 // imports below this are counted, and groups that stay below it passed over (imports.go)
-	GroupStatsFile     string
+	UpgradeInterval     time.Duration // upgrade search runs (upgrade.go); 0 disables
+	UpgradeWindow       time.Duration // new episodes/movies are looked after this long
+	UpgradeLateInterval time.Duration // after that, unwatched files below their cutoff are searched this often; 0 disables
+	UpgradeFallback     time.Duration // without anything acceptable this long, the size floor (then 1080p) is relaxed
+	UpgradeMaxSearches  int           // interactive searches per run (each queries every automatic indexer)
+	UpgradeStateFile    string
+	ImportMinMBPerMin   float64 // imports below this are counted, and groups that stay below it passed over (imports.go)
+	GroupStatsFile      string
 
 	DeleteRoots   []string // deletions only below these (the downloads share); see guard.go
 	ProtectedDirs []string // never deleted in, in addition to the archive directories
@@ -297,13 +298,14 @@ func loadConfig() Config {
 		WatchedBurstMax: getInt("WATCHED_BURST_MAX", 25),
 		WatchedSeenFile: getEnv("WATCHED_SEEN_FILE", "/data/watched-seen.json"),
 
-		UpgradeInterval:    getDuration("UPGRADE_INTERVAL", 10*time.Minute),
-		UpgradeWindow:      getDuration("UPGRADE_WINDOW", 14*24*time.Hour),
-		UpgradeFallback:    getDuration("UPGRADE_FALLBACK", 48*time.Hour),
-		UpgradeMaxSearches: getInt("UPGRADE_MAX_SEARCHES", 6),
-		UpgradeStateFile:   getEnv("UPGRADE_STATE_FILE", "/data/upgrades.json"),
-		ImportMinMBPerMin:  float64(getInt("IMPORT_MIN_MB_PER_MIN", 12)),
-		GroupStatsFile:     getEnv("GROUP_STATS_FILE", "/data/groups.json"),
+		UpgradeInterval:     getDuration("UPGRADE_INTERVAL", 10*time.Minute),
+		UpgradeWindow:       getDuration("UPGRADE_WINDOW", 14*24*time.Hour),
+		UpgradeLateInterval: getDuration("UPGRADE_LATE_INTERVAL", 7*24*time.Hour),
+		UpgradeFallback:     getDuration("UPGRADE_FALLBACK", 48*time.Hour),
+		UpgradeMaxSearches:  getInt("UPGRADE_MAX_SEARCHES", 6),
+		UpgradeStateFile:    getEnv("UPGRADE_STATE_FILE", "/data/upgrades.json"),
+		ImportMinMBPerMin:   float64(getInt("IMPORT_MIN_MB_PER_MIN", 12)),
+		GroupStatsFile:      getEnv("GROUP_STATS_FILE", "/data/groups.json"),
 
 		DeleteRoots:   splitList(getEnv("DELETE_ROOTS", "/downloads")),
 		ProtectedDirs: splitList(getEnv("PROTECTED_DIRS", "")),

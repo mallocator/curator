@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -407,4 +408,131 @@ func TestUpgradeSearchWithoutPlayingCheck(t *testing.T) {
 	if strings.Join(*searched, ",") != "2,1" {
 		t.Fatalf("answered: searched %v, want episode 1 right after", *searched)
 	}
+}
+
+// After UPGRADE_WINDOW, a file below its cutoff is searched once per UPGRADE_LATE_INTERVAL until it is watched.
+func TestUpgradeSearchAfterWindow(t *testing.T) {
+	const day = 24 * time.Hour
+	start := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	now := start
+	at := func(age time.Duration) string { return start.Add(-age).Format(time.RFC3339) }
+	ep := func(id int, age time.Duration, score int) map[string]any { // score 0: missing
+		e := map[string]any{"id": id, "seasonNumber": 1, "episodeNumber": id, "airDateUtc": at(age), "monitored": true,
+			"hasFile": score != 0, "series": map[string]any{"title": "Severance", "qualityProfileId": 7}}
+		if score != 0 {
+			e["episodeFile"] = map[string]any{"path": fmt.Sprintf("/tv/S01E%02d.mkv", id), "customFormatScore": score}
+		}
+		return e
+	}
+	episodes := []map[string]any{
+		ep(1, 10*day, 200), // inside the window
+		ep(2, 30*day, 200), // late
+		ep(3, 40*day, 350), // late, at the cutoff
+		ep(4, 41*day, 200), // late, watched
+		ep(5, 42*day, 200), // late, playing
+		ep(6, 43*day, 200), // late, downloading
+		ep(7, 44*day, 0),   // old and missing, in the wanted list
+		ep(8, 45*day, 0),   // old and missing, past the wanted list's page
+	}
+	movie := func(id int, age time.Duration) map[string]any {
+		return map[string]any{"id": id, "tmdbId": 100 + id, "title": "Movie", "year": 2026, "monitored": true,
+			"isAvailable": true, "hasFile": true, "added": at(age), "qualityProfileId": 7}
+	}
+	var searched []string
+	arr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var out any
+		switch r.URL.Path {
+		case "/api/v3/qualityprofile":
+			out = []map[string]any{{"id": 7, "cutoffFormatScore": 350}}
+		case "/api/v3/calendar":
+			from, err := time.Parse(time.RFC3339, q.Get("start"))
+			if err != nil {
+				t.Error(err)
+			}
+			in := []map[string]any{}
+			for _, e := range episodes {
+				if aired, _ := time.Parse(time.RFC3339, e["airDateUtc"].(string)); !aired.Before(from) {
+					in = append(in, e)
+				}
+			}
+			out = in
+		case "/api/v3/wanted/missing":
+			out = map[string]any{"records": episodes[6:7]}
+		case "/api/v3/movie":
+			out = []map[string]any{movie(1, 5*day), movie(2, 50*day), movie(3, 51*day), movie(4, 52*day)}
+		case "/api/v3/moviefile":
+			score := 200
+			if q.Get("movieId") == "4" { // at the cutoff
+				score = 350
+			}
+			out = []map[string]any{{"path": "/movies/" + q.Get("movieId") + ".mkv", "customFormatScore": score}}
+		case "/api/v3/queue":
+			out = map[string]any{"records": []map[string]any{{"id": 9, "episodeId": 6}}}
+		case "/api/v3/release":
+			if id := q.Get("movieId"); id != "" {
+				searched = append(searched, "m"+id)
+			} else {
+				searched = append(searched, "e"+q.Get("episodeId"))
+			}
+			out = []any{}
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer arr.Close()
+	playedMoviesFail := false
+	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out any
+		switch {
+		case r.URL.Path == "/Sessions":
+			out = []map[string]any{{"NowPlayingItem": map[string]any{"Path": "/tv/S01E05.mkv"}}}
+		case r.URL.Path == "/Users":
+			out = []map[string]any{{"Id": "u1"}}
+		case r.URL.Query().Get("IncludeItemTypes") == "Episode":
+			out = map[string]any{"Items": []map[string]any{{"SeriesName": "Severance", "ParentIndexNumber": 1, "IndexNumber": 4}}}
+		case playedMoviesFail:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		default:
+			out = map[string]any{"Items": []map[string]any{{"ProviderIds": map[string]string{"Tmdb": "103"}}}}
+		}
+		json.NewEncoder(w).Encode(out)
+	}))
+	defer jf.Close()
+
+	newApp := func(late time.Duration, limit int) *App {
+		a := newTestApp(t)
+		a.Now = func() time.Time { return now }
+		a.Config.UpgradeWindow, a.Config.UpgradeFallback = 14*day, 2*day
+		a.Config.UpgradeLateInterval, a.Config.UpgradeMaxSearches = late, limit
+		a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
+		a.Sonarr, a.Radarr, a.Jellyfin = NewSonarr(arr.URL, "k"), NewArr(arr.URL, "k"), NewJellyfin(jf.URL, "k")
+		return a
+	}
+	run := func(a *App, when, want string) {
+		t.Helper()
+		searched = nil
+		a.UpgradeSearch()
+		if got := strings.Join(searched, ","); got != want {
+			t.Errorf("%s: searched %s, want %s", when, got, want)
+		}
+	}
+
+	run(newApp(0, 20), "turned off", "m1,e1,e7")
+	run(newApp(7*day, 2), "limit reached", "m1,e1")
+
+	a := newApp(7*day, 20)
+	run(a, "first run", "m1,e1,e2,e7,m2")
+	now = start.Add(day)
+	run(a, "a day later", "m1,e1,e7")
+	now = start.Add(6 * day) // episode 1 has left the window; it was last searched on day 1
+	run(a, "day 6", "m1,e7")
+	playedMoviesFail = true
+	now = start.Add(7 * day)
+	run(a, "day 7, played movies unknown", "m1,e2,e7")
+	playedMoviesFail = false
+	now = now.Add(time.Hour)
+	run(a, "an hour later", "m2")
+	now = start.Add(8 * day)
+	run(a, "day 8", "m1,e1,e7")
 }

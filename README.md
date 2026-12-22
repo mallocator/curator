@@ -105,7 +105,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 10. **Upgrade search** (every `UPGRADE_INTERVAL`): Sonarr and Radarr only see new releases through RSS, and the sources
    with the best ones (aggregators) have none. curator searches for episodes aired and movies added/available within
    `UPGRADE_WINDOW` that are missing or below their profile's cutoff (format score or quality), and for older missing
-   ones daily: every 30 min for the first 6 h, hourly until 2 days, then every 6 h. It grabs the app's first approved
+   ones daily: every 30 min for the first 6 h, hourly until 2 days, then every 6 h.
+   After the window, files still below the cutoff are searched every `UPGRADE_LATE_INTERVAL` until they are watched
+   (movies wait while Jellyfin can't say which ones were played), so a 4K release that comes late still replaces a
+   1080p one. It grabs the app's first approved
    release (the app's own ranking). With no file and nothing approved after `UPGRADE_FALLBACK`, the requirement is
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
@@ -174,6 +177,7 @@ refused and logged.
 | `STOPPED_TIMEOUT` | `24h` | The same for Sonarr/Radarr torrents stopped before they finished; `0` disables |
 | `UPGRADE_INTERVAL` | `10m` | Upgrade search and import checks; `0` disables |
 | `UPGRADE_WINDOW` | `336h` | New episodes/movies are looked after for 14 days |
+| `UPGRADE_LATE_INTERVAL` | `168h` | After that, unwatched files below the profile's cutoff are searched this often; `0` disables |
 | `UPGRADE_FALLBACK` | `48h` | Without anything acceptable this long, the size floor (then the profile's lowest resolution, by one step) is relaxed |
 | `UPGRADE_MAX_SEARCHES` | `6` | Interactive searches per run (each queries every automatic indexer) |
 | `UPGRADE_STATE_FILE`, `GROUP_STATS_FILE` | `/data/upgrades.json`, `/data/groups.json` | Search schedule, measured release groups |

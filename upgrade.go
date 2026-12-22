@@ -21,6 +21,7 @@ import (
 //   - candidates: episodes aired and movies added/available within UPGRADE_WINDOW that are missing or whose file is
 //     below the profile's cutoff (format score or quality), plus older missing ones (searched daily);
 //   - searched every 30 min for the first 6 h, hourly until 2 days, every 6 h until UPGRADE_WINDOW;
+//   - after the window, files below the cutoff are searched every UPGRADE_LATE_INTERVAL until they are watched;
 //   - the app decides: curator grabs the first approved release of an interactive search (the app's own order);
 //   - fallback: with no file and nothing approved after UPGRADE_FALLBACK, the best release rejected only for the size
 //     floor is grabbed, else the best one a resolution step below the profile's lowest (720p for a 1080p profile,
@@ -173,6 +174,7 @@ type upgradeItem struct {
 	Query   string // interactive search query
 	Name    string
 	Since   time.Time // aired, or added/available
+	Late    bool      // has a file and is past UPGRADE_WINDOW: searched every UPGRADE_LATE_INTERVAL
 	HasFile bool
 	File    string // base name of the current file
 	Score   int    // the current file's format score
@@ -304,10 +306,14 @@ func (a *App) UpgradeSearch() {
 			rec = upgradeRecord{FirstSeen: now}
 			ul.items[it.Key] = rec
 		}
+		every := searchEvery(now.Sub(it.Since), a.Config.UpgradeWindow)
+		if it.Late {
+			every = a.Config.UpgradeLateInterval
+		}
 		switch {
 		case it.Watched, queued[it.Key], it.HasFile && (playingErr != nil || playing[strings.ToLower(it.File)]):
 			continue
-		case !rec.LastSearch.IsZero() && now.Sub(rec.LastSearch) < searchEvery(now.Sub(it.Since), a.Config.UpgradeWindow):
+		case !rec.LastSearch.IsZero() && now.Sub(rec.LastSearch) < every:
 			continue
 		}
 		due = append(due, it)
@@ -420,14 +426,19 @@ type sonarrCalendarEpisode struct {
 	} `json:"episodeFile"`
 }
 
-// sonarrUpgradeItems: monitored episodes aired within the window that are missing or below cutoff, and older
-// missing ones.
+// sonarrUpgradeItems: monitored episodes aired within the window that are missing or below cutoff, older missing
+// ones, and with UPGRADE_LATE_INTERVAL older ones below cutoff.
 func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	profiles, err := a.Sonarr.qualityProfiles()
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{"start": {now.Add(-a.Config.UpgradeWindow).UTC().Format(time.RFC3339)}, "end": {now.UTC().Format(time.RFC3339)},
+	start := now.Add(-a.Config.UpgradeWindow)
+	if a.Config.UpgradeLateInterval > 0 {
+		// every aired episode: Sonarr's "Cutoff Unmet" list ignores format scores, which is what 4K wins on
+		start = time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	q := url.Values{"start": {start.UTC().Format(time.RFC3339)}, "end": {now.UTC().Format(time.RFC3339)},
 		"unmonitored": {"false"}, "includeSeries": {"true"}, "includeEpisodeFile": {"true"}}
 	var eps []sonarrCalendarEpisode
 	if err := a.Sonarr.do("GET", "/api/v3/calendar?"+q.Encode(), nil, &eps); err != nil {
@@ -454,10 +465,14 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	}
 	seen := map[int]bool{}
 	var items []upgradeItem
-	for _, e := range append(eps, missing.Records...) {
+	for i, e := range append(eps, missing.Records...) {
 		aired, err := time.Parse(time.RFC3339, e.AirDateUtc)
 		if seen[e.ID] || err != nil || aired.After(now) || !e.Monitored {
 			continue
+		}
+		late := now.Sub(aired) > a.Config.UpgradeWindow
+		if late && !e.HasFile && i < len(eps) {
+			continue // older missing ones come from the wanted list, which is limited
 		}
 		seen[e.ID] = true
 		it := upgradeItem{Key: fmt.Sprintf("sonarr:%d", e.ID), App: "Sonarr", Query: fmt.Sprintf("episodeId=%d", e.ID),
@@ -467,9 +482,10 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			if !e.EpisodeFile.QualityCutoffNotMet && e.EpisodeFile.CustomFormatScore >= profiles[e.Series.QualityProfileID].Cutoff {
 				continue
 			}
-			if now.Sub(aired) > a.Config.UpgradeWindow {
+			if late && a.Config.UpgradeLateInterval <= 0 {
 				continue // old files are upgraded by the app's RSS sync only
 			}
+			it.Late = late
 			it.HasFile, it.Score, it.File = true, e.EpisodeFile.CustomFormatScore, filepath.Base(e.EpisodeFile.Path)
 		} else if e.HasFile {
 			continue
@@ -501,7 +517,7 @@ type radarrMovieFile struct {
 }
 
 // radarrUpgradeItems: monitored, available movies that are missing, or that became available (or were added)
-// within the window and are below cutoff.
+// within the window (with UPGRADE_LATE_INTERVAL: at any time) and are below cutoff.
 func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	profiles, err := a.Radarr.qualityProfiles()
 	if err != nil {
@@ -512,10 +528,11 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 		return nil, err
 	}
 	watched := map[int]bool{}
+	playedKnown := true
 	if a.Jellyfin != nil {
 		if watched, err = a.Jellyfin.PlayedMovies(); err != nil {
-			log.Printf("Upgrades (Radarr): %v", err) // without it, watched movies may be upgraded too
-			watched = map[int]bool{}
+			log.Printf("Upgrades (Radarr): %v", err) // without it, watched movies in the window may be upgraded too
+			watched, playedKnown = map[int]bool{}, false
 		}
 	}
 	for id := range a.Queue.MovieIDs() { // watched and waiting to be deleted
@@ -539,9 +556,11 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			Name: fmt.Sprintf("%s (%d)", m.Title, m.Year), Since: since, Watched: watched[m.TmdbID],
 			Fallback: profiles[m.QualityProfileID].Fallback}
 		if m.HasFile {
-			if now.Sub(since) > a.Config.UpgradeWindow {
+			it.Late = now.Sub(since) > a.Config.UpgradeWindow
+			if it.Late && a.Config.UpgradeLateInterval <= 0 {
 				continue
 			}
+			it.Watched = it.Watched || it.Late && !playedKnown // may be watched: wait for the next run
 			var files []radarrMovieFile
 			if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/moviefile?movieId=%d", m.ID), nil, &files); err != nil {
 				log.Printf("Upgrades (Radarr): %v", err)
