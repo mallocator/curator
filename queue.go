@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -34,6 +33,7 @@ type Watcher struct {
 	At     time.Time `json:"at"`
 }
 
+// Key identifies the item in the queue. The queue file doesn't hold it, so it may change between versions.
 func (p PendingItem) Key() string {
 	if p.Kind == "movie" {
 		if p.TmdbID != 0 {
@@ -41,7 +41,11 @@ func (p PendingItem) Key() string {
 		}
 		return fmt.Sprintf("movie|%s|%d", normalizeTitle(p.Title), p.Year)
 	}
-	return fmt.Sprintf("%s|%d|%d", normalizeTitle(p.Series), p.Season, p.Episode)
+	show := normalizeTitle(p.Series)
+	if _, year := splitYear(p.Series); year != 0 {
+		show = fmt.Sprintf("%s (%d)", show, year) // another show may have the same name
+	}
+	return fmt.Sprintf("%s|%d|%d", show, p.Season, p.Episode)
 }
 
 func (p PendingItem) String() string {
@@ -205,24 +209,4 @@ func (q *Queue) saveLocked() {
 	if err := os.Rename(tmp, q.path); err != nil {
 		logf("Error saving queue: %v", err)
 	}
-}
-
-// normalizeTitle makes show names comparable across Plex, Jellyfin and Sonarr:
-// lowercase letters and digits only, a trailing "(2024)"-style year removed, leading "the" dropped.
-func normalizeTitle(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if i := strings.LastIndex(s, "("); i > 0 && strings.HasSuffix(s, ")") {
-		inner := s[i+1 : len(s)-1]
-		if len(inner) == 4 && strings.Trim(inner, "0123456789") == "" {
-			s = strings.TrimSpace(s[:i])
-		}
-	}
-	s = strings.TrimPrefix(s, "the ")
-	var b strings.Builder
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

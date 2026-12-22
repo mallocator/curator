@@ -47,14 +47,23 @@ func (a *App) apply(it PendingItem) (bool, error) {
 		return a.applyMovie(it)
 	}
 	var series *SonarrSeries
+	var others []*SonarrSeries // further shows with this name
 	if a.Sonarr != nil {
 		var err error
-		if series, err = a.Sonarr.FindSeries(it.Series); err != nil {
+		if series, others, err = a.Sonarr.FindSeries(it.Series); err != nil {
 			return false, err
 		}
 	}
+	show := watchedShow{Shared: len(others) > 0}
+	if _, show.Year = splitYear(it.Series); show.Year == 0 && series != nil {
+		show.Year = series.year()
+	}
 	if series == nil {
-		return a.applyByNameElse(it, func() (bool, error) {
+		return a.applyByNameElse(it, show, func() (bool, error) {
+			if len(others) > 0 {
+				log.Printf("%s: can't tell which show this is (Sonarr has %s), keeping", it, seriesNames(others))
+				return true, nil
+			}
 			a.debugf("%s: no rule for this show, keeping", it)
 			return true, nil
 		})
@@ -65,7 +74,7 @@ func (a *App) apply(it PendingItem) (bool, error) {
 	}
 	action := tagAction(labels, a.Config.DeleteTag, a.Config.ArchiveTag)
 	if action == "" {
-		return a.applyByNameElse(it, func() (bool, error) {
+		return a.applyByNameElse(it, show, func() (bool, error) {
 			log.Printf("%s: no %q or %q tag on %s, keeping", it, a.Config.DeleteTag, a.Config.ArchiveTag, series.Title)
 			return true, nil
 		})
@@ -75,9 +84,9 @@ func (a *App) apply(it PendingItem) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	archiveDst := a.episodeArchiveDst(series)
+	archiveDst := a.episodeArchiveDst(series, show.Shared)
 	if ep == nil || !ep.HasFile || ep.EpisodeFileID == 0 {
-		return a.applyWithoutSonarrFile(it, series, action, archiveDst)
+		return a.applyWithoutSonarrFile(it, show, series, action, archiveDst)
 	}
 	file, err := a.Sonarr.EpisodeFile(ep.EpisodeFileID)
 	if err != nil {
@@ -108,21 +117,21 @@ func tagAction(labels []string, deleteTag, archiveTag string) string {
 
 // applyByNameElse applies ARCHIVE_SHOWS/DELETE_SHOWS, which win over Sonarr's tags; for a show neither lists it
 // returns otherwise().
-func (a *App) applyByNameElse(it PendingItem, otherwise func() (bool, error)) (bool, error) {
-	if handled, err := a.applyByName(it); handled || err != nil {
+func (a *App) applyByNameElse(it PendingItem, show watchedShow, otherwise func() (bool, error)) (bool, error) {
+	if handled, err := a.applyByName(it, show); handled || err != nil {
 		return err == nil, err
 	}
 	return otherwise()
 }
 
 // episodeArchiveDst returns where a file of series goes in the archive: a flat show folder under ARCHIVE_DIR
-// (ANIME_ARCHIVE_DIR for anime), no quality suffix (archive_names.go).
-func (a *App) episodeArchiveDst(series *SonarrSeries) func(string) string {
+// (ANIME_ARCHIVE_DIR for anime), no quality suffix (archive_names.go). shared: Sonarr has another show with this name.
+func (a *App) episodeArchiveDst(series *SonarrSeries, shared bool) func(string) string {
 	archiveRoot := a.Config.ArchiveDir
 	if series.SeriesType == "anime" && a.Config.AnimeArchiveDir != "" {
 		archiveRoot = a.Config.AnimeArchiveDir
 	}
-	showDir := a.archiveShowDir(archiveRoot, series.TvdbID, filepath.Base(series.Path))
+	showDir := a.archiveShowDir(archiveRoot, series, shared)
 	return func(f string) string {
 		return filepath.Join(showDir, archiveEpisodeName(filepath.Base(f)))
 	}
@@ -132,13 +141,13 @@ func (a *App) episodeArchiveDst(series *SonarrSeries) func(string) string {
 // qBittorrent RSS rule (before the show moved to Sonarr, or a show an import list added). ARCHIVE_SHOWS/DELETE_SHOWS
 // win; otherwise the tag of a show Sonarr monitors applies to the file found by name. Unmonitored shows (added by
 // an import list, tags never chosen) are left alone.
-func (a *App) applyWithoutSonarrFile(it PendingItem, series *SonarrSeries, action string, archiveDst func(string) string) (bool, error) {
-	return a.applyByNameElse(it, func() (bool, error) {
+func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *SonarrSeries, action string, archiveDst func(string) string) (bool, error) {
+	return a.applyByNameElse(it, show, func() (bool, error) {
 		if !series.Monitored {
 			log.Printf("%s: no file in Sonarr and %s isn't monitored, keeping", it, series.Title)
 			return true, nil
 		}
-		if err := a.applyToFiles(it, action, archiveDst); err != nil {
+		if err := a.applyToFiles(it, show, action, archiveDst); err != nil {
 			return false, err
 		}
 		return true, nil

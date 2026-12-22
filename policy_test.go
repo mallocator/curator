@@ -21,6 +21,8 @@ type fakeSonarr struct {
 	unmonitor []int
 	calls     []string // the changes asked for, in order, also those answered with an error
 	fail      bool
+	series    []map[string]any
+	episodes  map[int][]SonarrEpisode
 
 	unmonitorStatus int           // answer to the unmonitor call; 0 works
 	unmonitorDelay  time.Duration // before the unmonitor call is answered
@@ -45,7 +47,7 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		71: {ID: 71, Path: write("tv/Bluey/Season 1/Bluey - S01E01-E02.mkv", "bluey"), Size: 5},
 		81: {ID: 81, Path: write("tv/Hilda/Season 1/Hilda - S01E01-E02.mkv", "hilda"), Size: 5},
 	}}
-	series := []map[string]any{
+	f.series = []map[string]any{
 		{"id": 1, "title": "The Simpsons", "path": "/downloads/tv/The Simpsons", "tags": []int{7}, "monitored": true},
 		{"id": 2, "title": "Futurama", "path": "/downloads/tv/Futurama", "tags": []int{8}, "monitored": true,
 			"alternateTitles": []map[string]any{{"title": "Futurama (Hulu)"}}},
@@ -56,7 +58,7 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		{"id": 7, "title": "Bluey", "path": "/downloads/tv/Bluey", "tags": []int{7}, "monitored": true},
 		{"id": 8, "title": "Hilda", "path": "/downloads/tv/Hilda", "tags": []int{8}, "monitored": true},
 	}
-	episodes := map[int][]SonarrEpisode{
+	f.episodes = map[int][]SonarrEpisode{
 		1: {{ID: 101, SeasonNumber: 38, EpisodeNumber: 2, HasFile: true, EpisodeFileID: 11}},
 		2: {{ID: 201, SeasonNumber: 11, EpisodeNumber: 10, HasFile: true, EpisodeFileID: 21}},
 		3: {{ID: 301, SeasonNumber: 24, EpisodeNumber: 1, HasFile: true, EpisodeFileID: 31}},
@@ -78,13 +80,13 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		enc := json.NewEncoder(w)
 		switch {
 		case r.URL.Path == "/api/v3/series":
-			enc.Encode(series)
+			enc.Encode(f.series)
 		case r.URL.Path == "/api/v3/tag":
 			enc.Encode([]SonarrTag{{ID: 7, Label: "delete-after-watch"}, {ID: 8, Label: "archive"}})
 		case r.URL.Path == "/api/v3/episode":
 			var id int
 			fmt.Sscan(r.URL.Query().Get("seriesId"), &id)
-			enc.Encode(episodes[id])
+			enc.Encode(f.episodes[id])
 		case r.URL.Path == "/api/v3/episode/monitor" && r.Method == http.MethodPut:
 			f.calls = append(f.calls, "unmonitor")
 			time.Sleep(f.unmonitorDelay)

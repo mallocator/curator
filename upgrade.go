@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -416,6 +417,7 @@ type sonarrCalendarEpisode struct {
 	HasFile       bool   `json:"hasFile"`
 	Series        struct {
 		Title            string `json:"title"`
+		Year             int    `json:"year"`
 		QualityProfileID int    `json:"qualityProfileId"`
 		Monitored        bool   `json:"monitored"`
 	} `json:"series"`
@@ -450,17 +452,15 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	if err := a.Sonarr.do("GET", "/api/v3/wanted/missing?pageSize=200&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=descending", nil, &missing); err != nil {
 		return nil, err
 	}
-	watched := map[string]bool{} // the grace queue, plus anything any Jellyfin user marked played (WatchState mirrors Plex)
+	watched := watchedEpisodes{} // the grace queue, plus anything any Jellyfin user marked played (WatchState mirrors Plex)
 	for _, p := range a.Queue.Items() {
-		watched[p.Key()] = true
+		if p.Kind != "movie" {
+			watched.add(p.Series, p.Season, p.Episode)
+		}
 	}
 	if a.Jellyfin != nil {
-		played, err := a.Jellyfin.PlayedEpisodeKeys()
-		if err != nil {
+		if err := a.Jellyfin.addPlayedEpisodes(watched); err != nil {
 			return nil, err // without it, a watched and deleted episode could be fetched again
-		}
-		for k := range played {
-			watched[k] = true
 		}
 	}
 	seen := map[int]bool{}
@@ -490,7 +490,7 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 		} else if e.HasFile {
 			continue
 		}
-		it.Watched = watched[PendingItem{Series: e.Series.Title, Season: e.SeasonNumber, Episode: e.EpisodeNumber}.Key()]
+		it.Watched = watched.has(e.Series.Title, e.Series.Year, e.SeasonNumber, e.EpisodeNumber)
 		items = append(items, it)
 	}
 	return items, nil
@@ -582,15 +582,36 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	return items, nil
 }
 
-// PlayedEpisodeKeys returns the episodes any Jellyfin user has played, as queue keys (show|season|episode).
-func (j *Jellyfin) PlayedEpisodeKeys() (map[string]bool, error) {
+// watchedEpisodes holds the years in the names of the watched shows (0: none), by show name, season and episode.
+type watchedEpisodes map[string][]int
+
+func watchedKey(series string, season, episode int) string {
+	return fmt.Sprintf("%s|%d|%d", normalizeTitle(series), season, episode)
+}
+
+func (w watchedEpisodes) add(series string, season, episode int) {
+	_, year := splitYear(series)
+	k := watchedKey(series, season, episode)
+	w[k] = append(w[k], year)
+}
+
+// has reports whether the episode of a Sonarr show was, or may have been, watched: only two different years tell
+// shows with the same name apart.
+func (w watchedEpisodes) has(title string, year, season, episode int) bool {
+	if _, y := splitYear(title); y != 0 {
+		year = y
+	}
+	return slices.ContainsFunc(w[watchedKey(title, season, episode)], func(y int) bool { return y == 0 || year == 0 || y == year })
+}
+
+// addPlayedEpisodes adds the episodes any Jellyfin user has played.
+func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 	var users []struct {
 		ID string `json:"Id"`
 	}
 	if err := j.get("/Users", &users); err != nil {
-		return nil, err
+		return err
 	}
-	keys := map[string]bool{}
 	for _, u := range users {
 		var items struct {
 			Items []struct {
@@ -601,13 +622,13 @@ func (j *Jellyfin) PlayedEpisodeKeys() (map[string]bool, error) {
 		}
 		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Episode"}, "IsPlayed": {"true"}}
 		if err := j.get("/Users/"+u.ID+"/Items?"+q.Encode(), &items); err != nil {
-			return nil, err
+			return err
 		}
 		for _, it := range items.Items {
-			keys[PendingItem{Series: it.SeriesName, Season: it.ParentIndex, Episode: it.Index}.Key()] = true
+			watched.add(it.SeriesName, it.ParentIndex, it.Index)
 		}
 	}
-	return keys, nil
+	return nil
 }
 
 // PlayedMovies returns the TMDB IDs of movies any Jellyfin user has played.

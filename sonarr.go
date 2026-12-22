@@ -30,6 +30,7 @@ func (s *Sonarr) arr() *Arr { return &s.Arr }
 type SonarrSeries struct {
 	ID              int    `json:"id"`
 	Title           string `json:"title"`
+	Year            int    `json:"year"`
 	CleanTitle      string `json:"cleanTitle"`
 	Path            string `json:"path"`
 	SeriesType      string `json:"seriesType"` // standard, daily, anime
@@ -125,25 +126,14 @@ func (s *Arr) do(method, path string, body any, out any) error {
 	return nil
 }
 
-// FindSeries matches a show name from Plex/Jellyfin against Sonarr's titles and alternate titles.
-func (s *Sonarr) FindSeries(name string) (*SonarrSeries, error) {
+// FindSeries matches a show name from Plex/Jellyfin against Sonarr's titles and alternate titles (pickSeries).
+func (s *Sonarr) FindSeries(name string) (match *SonarrSeries, others []*SonarrSeries, err error) {
 	var all []SonarrSeries
 	if err := s.do("GET", "/api/v3/series", nil, &all); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	want := normalizeTitle(name)
-	for i := range all {
-		sr := &all[i]
-		if normalizeTitle(sr.Title) == want {
-			return sr, nil
-		}
-		for _, alt := range sr.AlternateTitles {
-			if normalizeTitle(alt.Title) == want {
-				return sr, nil
-			}
-		}
-	}
-	return nil, nil
+	match, others = pickSeries(all, name)
+	return match, others, nil
 }
 
 // TagLabels returns the labels of the given tag IDs.

@@ -23,7 +23,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - Shows managed by **Sonarr** use tags: `delete-after-watch` deletes the episode file through Sonarr;
      `archive` copies it into the show's folder in `ARCHIVE_DIR` first (`ANIME_ARCHIVE_DIR` for anime series): flat, no
      season folders, Sonarr's quality suffix dropped; the folder is the one Plex already has for the show's TVDB id,
-     else one with the same normalised name, else Sonarr's folder name. Both
+     else one with the same normalised name (and no other year), else Sonarr's folder name. Both
      unmonitor the episode before the delete, so Sonarr won't fetch it again; while that fails, the file stays.
      A file with two episodes (`S01E01-E02`) goes once either is watched, and both are unmonitored.
      If Sonarr has no file for the episode (downloaded by an RSS rule before the show moved to Sonarr), the tag of a monitored show applies to the file found by name, as below
@@ -32,6 +32,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      `DELETE_SHOWS`. Their file is found in `SEARCH_DIRS` by release name (`Show.Name.S14E10...`, `1x10`);
      archive moves it to `ARCHIVE_DIR/<show>/` keeping its name (minus a Sonarr quality suffix). These name rules also apply to a show Sonarr
      knows but has no file or tag for (e.g. added by an import list while an RSS rule downloads it).
+   - **Shows with the same name** ("One Piece" and "One Piece (2023)") are told apart by the year in the name, in
+     Sonarr, in the name rules and in file names. A year may be missing on one side if only one show has the name; two
+     different years never match. When it stays unclear which show was watched, the file is kept and the log says
+     `can't tell which show this is` (Sonarr), `not using it` (name rules) or `may be of another show` (files).
    - Anything else is left alone.
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log

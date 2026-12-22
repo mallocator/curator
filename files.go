@@ -26,7 +26,7 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 	base := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
 	var b strings.Builder
 	for _, r := range base {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '\'' {
+		if isTitleRune(r) || r == '\'' {
 			b.WriteRune(r)
 		} else {
 			b.WriteByte(' ')
@@ -56,10 +56,10 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 var releaseToken = regexp.MustCompile(`(?i)[\s._-]+(?:s\d{1,2}[\s._]?e\d{1,3}|\d{1,2}x\d{2,3})(?:[\s._-]|e\d|$)`)
 
 // trailingYear matches a release year after a show name ("Bad Monkey 2024").
-var trailingYear = regexp.MustCompile(`\s+\(?(?:19|20)\d{2}\)?$`)
+var trailingYear = regexp.MustCompile(`\s+\(?((?:19|20)\d{2})\)?$`)
 
 // releaseShowName returns the readable show name before the episode token: "The.Great.British.Bake.Off.S17E01" ->
-// "The Great British Bake Off". A release year is dropped, as Sonarr titles don't carry it.
+// "The Great British Bake Off". A release year is written like in Sonarr's titles: "Bad Monkey (2024)".
 func releaseShowName(name string) string {
 	loc := releaseToken.FindStringIndex(name)
 	if loc == nil {
@@ -67,26 +67,38 @@ func releaseShowName(name string) string {
 	}
 	show := strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ").Replace(name[:loc[0]])), " ")
 	show = strings.Trim(show, " -")
-	if t := trailingYear.ReplaceAllString(show, ""); t != "" {
-		show = t
-	}
-	return show
+	return trailingYear.ReplaceAllString(show, " ($1)")
 }
 
-// sameShow compares normalized names, allowing a release year after the show name ("badmonkey2024").
-func sameShow(release, want string) bool {
-	if release == want {
-		return true
-	}
-	n := len(release)
-	return n > 4 && release[:n-4] == want && (strings.HasPrefix(release[n-4:], "19") || strings.HasPrefix(release[n-4:], "20")) &&
-		strings.Trim(release[n-4:], "0123456789") == ""
+// watchedShow is what tells the watched show from others with its name.
+type watchedShow struct {
+	Year   int  // 0 if not known
+	Shared bool // Sonarr or the name rules have another show with this name
 }
 
-// findEpisodeFiles returns the video files below dirs whose release name matches the show and episode.
-func findEpisodeFiles(dirs []string, series string, season, episode int) []string {
-	want := normalizeTitle(series)
+// leadingYear matches a release year right after the show name in a normalized name ("2024", "2024s01").
+var leadingYear = regexp.MustCompile(`^(?:19|20)\d{2}(?:\D|$)`)
+
+// releaseYear compares a file's normalized show name with the wanted one, allowing a release year after it
+// ("badmonkey2024"), which it returns (0: none). With more, anything may follow, as in a folder name.
+func releaseYear(release, want string, more bool) (year int, ok bool) {
+	rest, ok := strings.CutPrefix(release, want)
+	if !ok || want == "" {
+		return 0, false
+	}
+	if leadingYear.MatchString(rest) {
+		year, _ = strconv.Atoi(rest[:4])
+		rest = rest[4:]
+	}
+	return year, more || rest == ""
+}
+
+// findEpisodeFiles returns the video files below dirs whose release name matches the show and episode. unclear are
+// those that may be, or are, of another show with the same name.
+func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, unclear []string) {
+	want := normalizeTitle(it.Series)
 	var found []string
+	var years []int
 	for _, dir := range dirs {
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -101,48 +113,71 @@ func findEpisodeFiles(dirs []string, series string, season, episode int) []strin
 			if !slices.Contains(videoExts, strings.ToLower(filepath.Ext(path))) {
 				return nil
 			}
-			show, s, e, ok := parseRelease(d.Name())
-			if !ok || s != season || e != episode {
+			name, s, e, ok := parseRelease(d.Name())
+			if !ok || s != it.Season || e != it.Episode {
 				return nil
 			}
-			// The show name may also be in the parent folder only ("Show S01/S01E02.mkv").
-			if sameShow(show, want) || (show == "" && strings.HasPrefix(normalizeTitle(filepath.Base(filepath.Dir(path))), want)) {
-				found = append(found, path)
+			inFolder := name == "" // the show name is in the parent folder only ("Show S01/S01E02.mkv")
+			if inFolder {
+				name = titleLetters(filepath.Base(filepath.Dir(path)))
+			}
+			if year, ok := releaseYear(name, want, inFolder); ok {
+				found, years = append(found, path), append(years, year)
 			}
 			return nil
 		})
 	}
-	return found
-}
-
-// applyByName handles a show listed in ARCHIVE_SHOWS or DELETE_SHOWS. Returns handled=false if it isn't listed.
-func (a *App) applyByName(it PendingItem) (handled bool, err error) {
-	key := normalizeTitle(it.Series)
-	var action, archiveName string
-	for _, s := range a.Config.ArchiveShows {
-		if normalizeTitle(s) == key {
-			action, archiveName = "archive", s
+	same := sameYear(show.Year, years, show.Shared)
+	for i, f := range found {
+		if slices.Contains(same, i) {
+			files = append(files, f)
+		} else {
+			unclear = append(unclear, f)
 		}
 	}
-	if action == "" {
-		for _, s := range a.Config.DeleteShows {
-			if normalizeTitle(s) == key {
-				action = "delete"
+	return files, unclear
+}
+
+// applyByName handles a show listed in ARCHIVE_SHOWS or DELETE_SHOWS. Returns handled=false if it isn't listed, or if
+// the listed names don't tell whether it is.
+func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err error) {
+	key := normalizeTitle(it.Series)
+	var names, actions []string // ARCHIVE_SHOWS first: it wins
+	var years []int
+	list := func(shows []string, action string) {
+		for _, s := range shows {
+			if n, y := splitYear(s); titleLetters(n) == key {
+				names, actions, years = append(names, s), append(actions, action), append(years, y)
 			}
 		}
 	}
-	if action == "" {
+	list(a.Config.ArchiveShows, "archive")
+	list(a.Config.DeleteShows, "delete")
+	if len(names) == 0 {
 		return false, nil
 	}
-	return true, a.applyToFiles(it, action, func(f string) string {
-		return filepath.Join(a.Config.ArchiveDir, archiveName, archiveEpisodeName(filepath.Base(f)))
+	same := sameYear(show.Year, years, false)
+	if len(same) == 0 {
+		log.Printf("%s: can't tell whether this is the show in ARCHIVE_SHOWS/DELETE_SHOWS (%s), not using it", it, strings.Join(names, ", "))
+		return false, nil
+	}
+	name, action := names[same[0]], actions[same[0]]
+	if show.Year == 0 && !show.Shared { // with several in Sonarr, the listed one may not be the watched one
+		show.Year = years[same[0]]
+	}
+	show.Shared = show.Shared || slices.ContainsFunc(years, func(y int) bool { return y != years[same[0]] })
+	return true, a.applyToFiles(it, show, action, func(f string) string {
+		return filepath.Join(a.Config.ArchiveDir, name, archiveEpisodeName(filepath.Base(f)))
 	})
 }
 
 // applyToFiles deletes, or moves to archiveDst(file), the episode's files found by release name in SEARCH_DIRS.
-func (a *App) applyToFiles(it PendingItem, action string, archiveDst func(string) string) error {
-	files := findEpisodeFiles(a.Config.SearchDirs, it.Series, it.Season, it.Episode)
-	if len(files) == 0 {
+func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
+	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
+	for _, f := range unclear {
+		log.Printf("%s: keeping %s: it may be of another show with this name", it, f)
+	}
+	if len(files) == 0 && len(unclear) == 0 {
 		log.Printf("%s: no file found in %s (already moved or deleted?)", it, strings.Join(a.Config.SearchDirs, ", "))
 		return nil
 	}

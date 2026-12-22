@@ -46,9 +46,10 @@ func TestFindEpisodeFiles(t *testing.T) {
 	mk("ravi/@eaDir/futurama.s14e10.1080p.web.h264-cakes.mkv")   // Synology thumbnails
 	mk("ravi/Futurama Revisited S14E10.mkv")                     // different show
 	nested := mk("alice/Futurama S14 1080p/Futurama.S14E10.mkv") // inside a season pack folder
-	got := findEpisodeFiles([]string{filepath.Join(root, "ravi"), filepath.Join(root, "alice")}, "Futurama", 14, 10)
-	if len(got) != 2 || got[0] != want || got[1] != nested {
-		t.Fatalf("found %v", got)
+	got, unclear := findEpisodeFiles([]string{filepath.Join(root, "ravi"), filepath.Join(root, "alice")},
+		PendingItem{Series: "Futurama", Season: 14, Episode: 10}, watchedShow{})
+	if len(got) != 2 || got[0] != want || got[1] != nested || len(unclear) != 0 {
+		t.Fatalf("found %v, unclear %v", got, unclear)
 	}
 }
 
@@ -196,7 +197,7 @@ func TestSonarrTagAppliesToFilesFoundByName(t *testing.T) {
 func TestReleaseShowName(t *testing.T) {
 	for in, want := range map[string]string{
 		"The Great British Bake Off S17E01 Cake Week":              "The Great British Bake Off",
-		"Bad.Monkey.2024.S01E09.1080p.ATVP.WEB-DL":                 "Bad Monkey",
+		"Bad.Monkey.2024.S01E09.1080p.ATVP.WEB-DL":                 "Bad Monkey (2024)",
 		"star.trek.strange.new.worlds.s04e05.1080p.web.h264-cakes": "star trek strange new worlds",
 		"Lanterns - S01E02 - Trust Fall":                           "Lanterns",
 		"1883 S01E01":                                              "1883",
@@ -206,7 +207,22 @@ func TestReleaseShowName(t *testing.T) {
 			t.Errorf("releaseShowName(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if !sameShow("badmonkey2024", "badmonkey") || sameShow("badmonkey2024", "bad") || !sameShow("lucky", "lucky") {
-		t.Error("sameShow")
+	for _, tc := range []struct {
+		release, want string
+		folder        bool
+		year          int
+		ok            bool
+	}{
+		{"badmonkey2024", "badmonkey", false, 2024, true},
+		{"badmonkey2024", "bad", false, 0, false},
+		{"lucky", "lucky", false, 0, true},
+		{"1883", "1883", false, 0, true},
+		{"badmonkey2024s01", "badmonkey", true, 2024, true},
+		{"badmonkeys01", "badmonkey", true, 0, true},
+		{"badmonkeys01", "", true, 0, false},
+	} {
+		if year, ok := releaseYear(tc.release, tc.want, tc.folder); year != tc.year || ok != tc.ok {
+			t.Errorf("releaseYear(%q, %q, %v) = %d %v", tc.release, tc.want, tc.folder, year, ok)
+		}
 	}
 }

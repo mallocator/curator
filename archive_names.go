@@ -162,21 +162,32 @@ func archiveStemTaken(dir, stem string) bool {
 }
 
 // archiveShowDir is the show's folder in an archive root: the folder Plex already has for this TVDB id, else an
-// existing folder with the same normalised name, else the Sonarr folder name.
-func (a *App) archiveShowDir(root string, tvdbID int, sonarrFolder string) string {
-	if a.Plex != nil && tvdbID > 0 {
-		if loc, err := a.Plex.ShowFolder(tvdbID); err == nil && loc != "" {
+// existing folder with the same normalised name and no other year, else the Sonarr folder name. With shared (Sonarr has
+// another show with this name) an existing folder must carry the show's year.
+func (a *App) archiveShowDir(root string, sr *SonarrSeries, shared bool) string {
+	if a.Plex != nil && sr.TvdbID > 0 {
+		if loc, err := a.Plex.ShowFolder(sr.TvdbID); err == nil && loc != "" {
 			if st, err := os.Stat(filepath.Join(root, filepath.Base(loc))); err == nil && st.IsDir() {
 				return filepath.Join(root, filepath.Base(loc))
 			}
 		}
 	}
+	sonarrFolder := filepath.Base(sr.Path)
+	name, year := splitYear(sonarrFolder)
+	if year == 0 {
+		year = sr.year()
+	}
+	var dirs []string
+	var years []int
 	if entries, err := os.ReadDir(root); err == nil {
 		for _, e := range entries {
-			if e.IsDir() && normalizeTitle(e.Name()) == normalizeTitle(sonarrFolder) {
-				return filepath.Join(root, e.Name())
+			if n, y := splitYear(e.Name()); e.IsDir() && titleLetters(n) == titleLetters(name) {
+				dirs, years = append(dirs, e.Name()), append(years, y)
 			}
 		}
+	}
+	if same := sameYear(year, years, shared); len(same) > 0 {
+		return filepath.Join(root, dirs[same[0]])
 	}
 	return filepath.Join(root, sonarrFolder)
 }

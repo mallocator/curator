@@ -117,13 +117,13 @@ func TestArchiveShowDir(t *testing.T) {
 	defer plex.Close()
 	a := newTestApp(t)
 	a.Plex = NewPlex(plex.URL, "/volume1/Video")
-	if d := a.archiveShowDir(root, 75417, "Chappelle's Show"); d != filepath.Join(root, "Chapelle's Show") {
+	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 75417, Path: "Chappelle's Show"}, false); d != filepath.Join(root, "Chapelle's Show") {
 		t.Errorf("by TVDB id via Plex: %s", d)
 	}
-	if d := a.archiveShowDir(root, 0, "The IT Crowd"); d != filepath.Join(root, "IT Crowd") {
+	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "The IT Crowd"}, false); d != filepath.Join(root, "IT Crowd") {
 		t.Errorf("by name: %s", d)
 	}
-	if d := a.archiveShowDir(root, 0, "Severance"); d != filepath.Join(root, "Severance") {
+	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "Severance"}, false); d != filepath.Join(root, "Severance") {
 		t.Errorf("new show: %s", d)
 	}
 }

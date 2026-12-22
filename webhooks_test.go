@@ -179,6 +179,10 @@ func TestNormalizeTitle(t *testing.T) {
 		"Dark Matter (2024)":     "darkmatter",
 		"Hell's Kitchen (US)":    "hellskitchenus",
 		"Star Trek: Lower Decks": "startreklowerdecks",
+		"Hawaiʻi Five-0":         "hawaiifive0",
+		"進撃の巨人 (2013)":           "進撃の巨人",
+		"!!!":                    "!!!",
+		"":                       "",
 	}
 	for in, want := range cases {
 		if got := normalizeTitle(in); got != want {
@@ -201,7 +205,7 @@ func TestLooseEpisodeReportedAsMovieIsQueued(t *testing.T) {
 	for _, it := range items {
 		got[fmt.Sprintf("%s S%02dE%02d", it.Series, it.Season, it.Episode)] = true
 	}
-	if !got["The Great British Bake Off S17E01"] || !got["Bad Monkey S01E09"] {
+	if !got["The Great British Bake Off S17E01"] || !got["Bad Monkey (2024) S01E09"] {
 		t.Errorf("queued %v", got)
 	}
 }
