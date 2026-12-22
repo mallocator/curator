@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -216,6 +217,113 @@ func TestUpgradeSearch(t *testing.T) {
 	b.UpgradeSearch()
 	if len(f.searched) != 1 {
 		t.Fatalf("limit: searched %v, want 1", f.searched)
+	}
+}
+
+// One failed request must not reset the schedule: the records of what couldn't be listed stay as they are, and
+// everything else is searched and cleaned up as usual (CUR-41).
+func TestUpgradeSearchKeepsRecordsWhenAListFails(t *testing.T) {
+	for _, c := range []struct {
+		name, fault string
+		kept        []string // records of what couldn't be listed
+		during      string   // searched while the request fails
+		after       string   // searched by the next good run
+	}{
+		{"nothing fails", "", nil, "episodeId=3,movieId=4", ""},
+		{"Sonarr calendar", "/sonarr/api/v3/calendar", []string{"sonarr:1", "sonarr:2"}, "movieId=4", "episodeId=3"},
+		{"Sonarr queue", "/sonarr/api/v3/queue", []string{"sonarr:1", "sonarr:2"}, "movieId=4", "episodeId=3"},
+		{"Jellyfin", "/jellyfin/Users", []string{"sonarr:1", "sonarr:2"}, "movieId=4", "episodeId=3"},
+		{"Radarr movies", "/radarr/api/v3/movie", []string{"radarr:1", "radarr:2", "radarr:3"}, "episodeId=3", "movieId=4"},
+		{"Radarr queue", "/radarr/api/v3/queue", []string{"radarr:1", "radarr:2", "radarr:3"}, "episodeId=3", "movieId=4"},
+		{"one movie's file", "/radarr/api/v3/moviefile", []string{"radarr:3"}, "episodeId=3,movieId=4", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+			old, recent := now.Add(-60*24*time.Hour).Format(time.RFC3339), now.Add(-5*24*time.Hour).Format(time.RFC3339)
+			episodes, movies := []int{1, 2}, []int{1, 2, 3} // movie 3 has a file below the cutoff, the rest is missing
+			fault := ""
+			var searched []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == fault {
+					http.Error(w, "down", http.StatusServiceUnavailable)
+					return
+				}
+				list := []map[string]any{}
+				switch r.URL.Path {
+				case "/sonarr/api/v3/qualityprofile", "/radarr/api/v3/qualityprofile":
+					list = append(list, map[string]any{"id": 4, "cutoffFormatScore": 200})
+				case "/sonarr/api/v3/wanted/missing":
+					for _, id := range episodes {
+						list = append(list, map[string]any{"id": id, "seasonNumber": 1, "episodeNumber": id, "airDateUtc": old,
+							"monitored": true, "series": map[string]any{"title": "Show", "qualityProfileId": 4}})
+					}
+					json.NewEncoder(w).Encode(map[string]any{"records": list})
+					return
+				case "/radarr/api/v3/movie":
+					for _, id := range movies {
+						m := map[string]any{"id": id, "tmdbId": id, "title": "Movie", "monitored": true, "isAvailable": true,
+							"added": old, "qualityProfileId": 4}
+						if id == 3 {
+							m["hasFile"], m["added"] = true, recent
+						}
+						list = append(list, m)
+					}
+				case "/radarr/api/v3/moviefile":
+					list = append(list, map[string]any{"path": "/movies/Movie.mkv", "customFormatScore": -490})
+				case "/sonarr/api/v3/queue", "/radarr/api/v3/queue":
+					json.NewEncoder(w).Encode(map[string]any{"records": list})
+					return
+				case "/sonarr/api/v3/release", "/radarr/api/v3/release":
+					searched = append(searched, r.URL.RawQuery)
+				}
+				json.NewEncoder(w).Encode(list) // empty: the calendar, Jellyfin's users and sessions
+			}))
+			defer srv.Close()
+
+			a := newTestApp(t)
+			a.Now = func() time.Time { return now }
+			a.Config.UpgradeWindow, a.Config.UpgradeFallback, a.Config.UpgradeMaxSearches = 14*24*time.Hour, 48*time.Hour, 9
+			a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
+			a.Sonarr, a.Radarr = NewSonarr(srv.URL+"/sonarr", "k"), NewArr(srv.URL+"/radarr", "k")
+			a.Jellyfin = NewJellyfin(srv.URL+"/jellyfin", "k")
+			run := func(want string) map[string]upgradeRecord {
+				t.Helper()
+				searched = nil
+				a.UpgradeSearch()
+				sort.Strings(searched)
+				if got := strings.Join(searched, ","); got != want {
+					t.Errorf("searched %q, want %q", got, want)
+				}
+				return loadUpgradeLog(a.Config.UpgradeStateFile).items
+			}
+			before := run("episodeId=1,episodeId=2,movieId=1,movieId=2,movieId=3")
+
+			// 20 minutes later nothing searched before is due; one item per app is finished and one is new
+			now = now.Add(20 * time.Minute)
+			episodes, movies, fault = []int{1, 3}, []int{1, 3, 4}, c.fault
+			during := run(c.during)
+			for _, k := range c.kept {
+				if during[k] != before[k] {
+					t.Errorf("failed run: record %s is %+v, want %+v", k, during[k], before[k])
+				}
+			}
+			for _, k := range []string{"sonarr:2", "radarr:2"} {
+				if _, ok := during[k]; ok && !slices.Contains(c.kept, k) {
+					t.Errorf("failed run: finished record %s is still there", k)
+				}
+			}
+
+			now, fault = now.Add(5*time.Minute), ""
+			after := run(c.after)
+			for _, k := range []string{"sonarr:1", "radarr:1", "radarr:3"} {
+				if after[k] != before[k] {
+					t.Errorf("next good run: record %s is %+v, want %+v", k, after[k], before[k])
+				}
+			}
+			if len(after) != 5 {
+				t.Errorf("next good run: records %v, want sonarr:1, 3 and radarr:1, 3, 4", after)
+			}
+		})
 	}
 }
 

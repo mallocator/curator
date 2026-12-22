@@ -109,6 +109,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
    Jellyfin played movies) and files playing in Jellyfin/Plex are skipped; at most `UPGRADE_MAX_SEARCHES` per run.
+   When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
+   schedule; the other app's are searched as usual.
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
    its grab marked failed, so the app blocklists it and searches again. Each release group's measured MB/min (last 20

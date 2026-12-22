@@ -177,6 +177,7 @@ type upgradeItem struct {
 	File    string // base name of the current file
 	Score   int    // the current file's format score
 	Watched bool
+	Unknown bool // its file couldn't be read this run: not searched, its record stays
 	// resolution the fallback may take (arrProfile.Fallback)
 	Fallback int
 }
@@ -254,29 +255,21 @@ func (a *App) UpgradeSearch() {
 	playing := a.playingFiles()
 	var items []upgradeItem
 	apps := map[string]*Arr{}
-	if a.Sonarr != nil {
-		apps["Sonarr"] = a.Sonarr.arr()
-		eps, err := a.sonarrUpgradeItems(now)
-		if err != nil {
-			log.Printf("Upgrades (Sonarr): %v", err)
-		}
-		items = append(items, eps...)
-	}
-	if a.Radarr != nil {
-		apps["Radarr"] = a.Radarr
-		mvs, err := a.radarrUpgradeItems(now)
-		if err != nil {
-			log.Printf("Upgrades (Radarr): %v", err)
-		}
-		items = append(items, mvs...)
-	}
+	failed := map[string]bool{} // apps that couldn't be listed, by record prefix: their records stay as they are
 	queued := map[string]bool{}
-	for name, app := range apps {
-		q, err := app.Queue()
+	list := func(name string, app *Arr, candidates func(time.Time) ([]upgradeItem, error)) {
+		its, err := candidates(now)
+		var q []queueItem
+		if err == nil {
+			q, err = app.Queue() // without the queue, a search could grab a second copy of something downloading
+		}
 		if err != nil {
 			log.Printf("Upgrades (%s): %v", name, err)
-			return // without the queue, a search could grab a second copy of something downloading
+			failed[strings.ToLower(name)] = true
+			return
 		}
+		apps[name] = app
+		items = append(items, its...)
 		for _, it := range q {
 			if it.EpisodeID > 0 {
 				queued[fmt.Sprintf("sonarr:%d", it.EpisodeID)] = true
@@ -286,6 +279,12 @@ func (a *App) UpgradeSearch() {
 			}
 		}
 	}
+	if a.Sonarr != nil {
+		list("Sonarr", a.Sonarr.arr(), a.sonarrUpgradeItems)
+	}
+	if a.Radarr != nil {
+		list("Radarr", a.Radarr, a.radarrUpgradeItems)
+	}
 
 	ul := a.upgradeLog()
 	ul.mu.Lock()
@@ -294,6 +293,9 @@ func (a *App) UpgradeSearch() {
 	var due []upgradeItem
 	for _, it := range items {
 		keep[it.Key] = true
+		if it.Unknown {
+			continue
+		}
 		rec, ok := ul.items[it.Key]
 		if !ok {
 			rec = upgradeRecord{FirstSeen: now}
@@ -308,7 +310,7 @@ func (a *App) UpgradeSearch() {
 		due = append(due, it)
 	}
 	for k := range ul.items {
-		if !keep[k] {
+		if app, _, _ := strings.Cut(k, ":"); !keep[k] && !failed[app] {
 			delete(ul.items, k) // done (good file, watched and deleted, or out of the window)
 		}
 	}
@@ -538,7 +540,13 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 				continue
 			}
 			var files []radarrMovieFile
-			if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/moviefile?movieId=%d", m.ID), nil, &files); err != nil || len(files) == 0 {
+			if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/moviefile?movieId=%d", m.ID), nil, &files); err != nil {
+				log.Printf("Upgrades (Radarr): %v", err)
+				it.Unknown = true
+				items = append(items, it)
+				continue
+			}
+			if len(files) == 0 {
 				continue
 			}
 			f := files[0]
