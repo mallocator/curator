@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +107,26 @@ func (a *archiveImporter) Copy(src, dst string, wantSize int64) error {
 	return errors.New("destination outside archive roots")
 }
 
+// sameContent compares two streams and stops at the first difference.
+func sameContent(a, b io.Reader) (bool, error) {
+	left, right := make([]byte, 1<<20), make([]byte, 1<<20)
+	for {
+		n, errA := io.ReadFull(a, left)
+		m, errB := io.ReadFull(b, right)
+		for _, err := range []error{errA, errB} {
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return false, err
+			}
+		}
+		if !bytes.Equal(left[:n], right[:m]) {
+			return false, nil
+		}
+		if errA != nil || errB != nil {
+			return errA != nil && errB != nil, nil
+		}
+	}
+}
+
 func sameArchive(in *os.File, root *os.Root, name string, size int64) error {
 	st, err := root.Lstat(name)
 	if err != nil {
@@ -131,14 +150,11 @@ func sameArchive(in *os.File, root *os.Root, name string, size int64) error {
 	if _, err = in.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	left, right := sha256.New(), sha256.New()
-	if _, err = io.Copy(left, in); err != nil {
+	same, err := sameContent(in, existing)
+	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(right, existing); err != nil {
-		return err
-	}
-	if !bytes.Equal(left.Sum(nil), right.Sum(nil)) {
+	if !same {
 		return errors.New("destination content differs; replacement forbidden")
 	}
 	return syncArchiveDirectory(root)

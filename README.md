@@ -86,7 +86,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    Dead Reckoning (2023)`) continues the numbering when it's newer than all of them (`Mission Impossible 8 - The Final
    Reckoning`). Another version of a film already in the archive is merged into one Jellyfin item once Jellyfin has
    scanned it (`/Videos/MergeVersions`; Jellyfin groups versions by itself only in per-movie folders). A file of the
-   same name but different size stops it (nothing is overwritten). Checked every `CHECK_INTERVAL`.
+   same name but different size stops it (nothing is overwritten). When a subtitle copy or the removal from Radarr
+   fails, the next check tries again and keeps the copy already in the archive (same content, whatever its name)
+   instead of adding a second one. Checked every `CHECK_INTERVAL`.
 8. **Download health** (with the sweep): Sonarr/Radarr downloads that will never import are removed from qBittorrent
    through the app's queue, blocklisted, and searched again: fakes (an executable or archive instead of a video,
    nothing importable), torrents without any data for `STALL_TIMEOUT`, and torrents stopped before they finished

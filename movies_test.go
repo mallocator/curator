@@ -164,3 +164,136 @@ func TestArchiveMoviesFromJellyfinFavorites(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// retryApp archives one tagged movie ("Heat", 1995) with a subtitle. Radarr's DELETE answers 500 the first failDeletes
+// times; gone reports whether it removed the movie.
+func retryApp(t *testing.T, failDeletes int) (a *App, gone func() bool) {
+	t.Helper()
+	dl := t.TempDir()
+	movie := filepath.Join(dl, "Heat (1995) (Bluray-1080p).mkv")
+	writeTestFile(t, movie, "movie")
+	writeTestFile(t, filepath.Join(dl, "Heat (1995) (Bluray-1080p).en.srt"), "sub")
+	var mu sync.Mutex
+	removed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/v3/tag":
+			json.NewEncoder(w).Encode([]SonarrTag{{ID: 9, Label: "archive"}})
+		case r.Method == http.MethodDelete && failDeletes > 0:
+			failDeletes--
+			http.Error(w, "database is locked", http.StatusInternalServerError)
+		case r.Method == http.MethodDelete:
+			removed = true
+		case removed:
+			w.Write([]byte("[]"))
+		default:
+			json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "title": "Heat", "year": 1995, "tags": []int{9}, "hasFile": true,
+				"movieFile": map[string]any{"path": movie}}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a = newTestApp(t)
+	a.Radarr = NewArr(srv.URL, "k")
+	a.Config.MovieArchiveDir = t.TempDir()
+	a.Config.MovieArchiveTag = "archive"
+	a.Config.DeleteRoots = []string{dl}
+	return a, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return removed
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantArchive checks that the movie archive holds exactly these files, as name=content.
+func wantArchive(t *testing.T, a *App, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(a.Config.MovieArchiveDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		b, _ := os.ReadFile(filepath.Join(a.Config.MovieArchiveDir, e.Name()))
+		got = append(got, e.Name()+"="+string(b))
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("archive holds %q, want %q", got, want)
+	}
+}
+
+func TestArchiveMoviesRetriesFailedRadarrDelete(t *testing.T) {
+	a, gone := retryApp(t, 1)
+	a.ArchiveMovies()
+	if gone() {
+		t.Fatal("the first delete should fail")
+	}
+	a.ArchiveMovies()
+	wantArchive(t, a, "Heat (1995).en.srt=sub", "Heat (1995).mkv=movie")
+	if !gone() {
+		t.Error("still in Radarr after the retry")
+	}
+}
+
+func TestArchiveMoviesRetriesFailedDeleteOfAnotherVersion(t *testing.T) {
+	a, gone := retryApp(t, 1)
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), "older") // same size, other content
+	a.ArchiveMovies()
+	a.ArchiveMovies()
+	wantArchive(t, a, "Heat (1995) [SD].en.srt=sub", "Heat (1995) [SD].mkv=movie", "Heat (1995).mkv=older")
+	if !gone() {
+		t.Error("still in Radarr after the retry")
+	}
+}
+
+func TestArchiveMoviesRetriesFailedSubtitleCopy(t *testing.T) {
+	a, gone := retryApp(t, 0)
+	// A subtitle of the same size but other content passes the size check, then fails its copy after the movie's.
+	sub := filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).en.srt")
+	writeTestFile(t, sub, "bad")
+	a.ArchiveMovies()
+	wantArchive(t, a, "Heat (1995).en.srt=bad", "Heat (1995).mkv=movie")
+	if gone() {
+		t.Fatal("removed from Radarr although the subtitle wasn't copied")
+	}
+	if err := os.Remove(sub); err != nil {
+		t.Fatal(err)
+	}
+	a.ArchiveMovies()
+	wantArchive(t, a, "Heat (1995).en.srt=sub", "Heat (1995).mkv=movie")
+	if !gone() {
+		t.Error("still in Radarr after the retry")
+	}
+}
+
+func TestArchivedCopyMatchesContentUnderAnyName(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "Dune.mkv")
+	writeTestFile(t, src, "movie")
+	check := func(want string) {
+		t.Helper()
+		if got, err := archivedCopy(dir, src, "Dune (2021)"); got != want || err != nil {
+			t.Errorf("got %q err=%v, want %q", got, err, want)
+		}
+	}
+	writeTestFile(t, filepath.Join(dir, "Dune (2021).mkv"), "other") // same size
+	writeTestFile(t, filepath.Join(dir, "Dune (2021).avi"), "movie") // other extension
+	check("")
+	// The name of the first run, when the series numbering gives another one now.
+	writeTestFile(t, filepath.Join(dir, "Dune 3 - Part Three (2021).mkv"), "movie")
+	check("Dune 3 - Part Three (2021)")
+	// With two copies the expected name wins.
+	writeTestFile(t, filepath.Join(dir, "Dune (2021).mkv"), "movie")
+	check("Dune (2021)")
+	if got, err := archivedCopy(filepath.Join(dir, "missing"), src, "Dune (2021)"); got != "" || err != nil {
+		t.Errorf("missing archive: got %q err=%v", got, err)
+	}
+}

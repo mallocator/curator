@@ -85,14 +85,16 @@ func TestArchiveStemAddsQualityForAnotherVersion(t *testing.T) {
 	a.Config.MovieArchiveDir = t.TempDir()
 	os.WriteFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).avi"), []byte("old"), 0644)
 	var m radarrMovie
-	json.Unmarshal([]byte(`{"tmdbId":949,"title":"Heat","year":1995,"movieFile":{"path":"/x/Heat.mkv","quality":{"quality":{"resolution":2160}}}}`), &m)
-	stem, other := a.archiveStem(m)
-	if stem != "Heat (1995) [4K]" || !other {
-		t.Fatalf("got %q other=%v", stem, other)
+	json.Unmarshal([]byte(`{"tmdbId":949,"title":"Heat","year":1995,"movieFile":{"quality":{"quality":{"resolution":2160}}}}`), &m)
+	m.MovieFile.Path = filepath.Join(t.TempDir(), "Heat.mkv")
+	writeTestFile(t, m.MovieFile.Path, "new")
+	stem, other, err := a.archiveStem(m)
+	if stem != "Heat (1995) [4K]" || !other || err != nil {
+		t.Fatalf("got %q other=%v err=%v", stem, other, err)
 	}
 	m.Title, m.TmdbID = "Ronin", 8195
-	if stem, other := a.archiveStem(m); stem != "Ronin (1995)" || other {
-		t.Fatalf("got %q other=%v", stem, other)
+	if stem, other, err := a.archiveStem(m); stem != "Ronin (1995)" || other || err != nil {
+		t.Fatalf("got %q other=%v err=%v", stem, other, err)
 	}
 }
 

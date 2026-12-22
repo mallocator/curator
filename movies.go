@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -47,9 +48,10 @@ type radarrMovie struct {
 	} `json:"movieFile"`
 }
 
-// archiveStem is the archive name of a Radarr movie (archive_names.go). taken reports a quality label had to be added
-// because the title with its labels already exists, i.e. this is another version of a film in the archive.
-func (a *App) archiveStem(m radarrMovie) (stem string, other bool) {
+// archiveStem is the archive name of a Radarr movie (archive_names.go). A movie file that is in the archive already,
+// because an earlier run copied it and then failed, keeps the name it has there. other reports that this is another
+// version of a film in the archive.
+func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 	title := cleanArchiveTitle(m.Title)
 	if a.Plex != nil && m.Collection != nil && m.Collection.Title != "" {
 		if films, err := a.Plex.CollectionFilms(m.Collection.Title); err == nil {
@@ -64,10 +66,72 @@ func (a *App) archiveStem(m radarrMovie) (stem string, other bool) {
 	}
 	labels := []string{editionLabel(m.MovieFile.Edition), languageLabel(langs, m.OriginalLanguage.Name)}
 	stem = archiveMovieStem(title, m.Year, labels)
-	if archiveStemTaken(a.Config.MovieArchiveDir, stem) {
-		return archiveMovieStem(title, m.Year, append(labels, resolutionLabel(m.MovieFile.Quality.Quality.Resolution))), true
+	copied, err := archivedCopy(a.Config.MovieArchiveDir, m.MovieFile.Path, stem)
+	if err != nil {
+		return "", false, err
 	}
-	return stem, a.Plex != nil && a.ownedInPlex(m.TmdbID)
+	switch {
+	case copied != "" && !strings.EqualFold(copied, stem):
+		return copied, true, nil
+	case copied != "":
+		stem = copied
+	case archiveStemTaken(a.Config.MovieArchiveDir, stem):
+		return archiveMovieStem(title, m.Year, append(labels, resolutionLabel(m.MovieFile.Quality.Quality.Resolution))), true, nil
+	}
+	return stem, a.Plex != nil && a.ownedInPlex(m.TmdbID), nil
+}
+
+// archivedCopy returns the name without extension of the file in dir with the same content as the movie file at path,
+// or "" if there is none; the name stem wins when several match. It looks at every name, because a retry can compute
+// another one (a series' numbering changes once Plex has scanned the copy). Only files of the same extension and size
+// are read, and nothing is written: the archive can be mounted read-only here.
+func archivedCopy(dir, path, stem string) (string, error) {
+	src, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil // the first copy creates it
+	} else if err != nil {
+		return "", err
+	}
+	ext, found := filepath.Ext(path), ""
+	for _, e := range entries {
+		name := strings.TrimSuffix(e.Name(), ext)
+		if !e.Type().IsRegular() || filepath.Ext(e.Name()) != ext || (found != "" && !strings.EqualFold(name, stem)) {
+			continue
+		}
+		st, err := e.Info()
+		if err != nil {
+			return "", err
+		}
+		if st.Size() != src.Size() {
+			continue
+		}
+		same, err := sameFileContent(path, filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		if same {
+			found = name
+		}
+	}
+	return found, nil
+}
+
+func sameFileContent(a, b string) (bool, error) {
+	left, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer left.Close()
+	right, err := os.Open(b)
+	if err != nil {
+		return false, err
+	}
+	defer right.Close()
+	return sameContent(left, right)
 }
 
 func (a *App) ownedInPlex(tmdbID int) bool {
@@ -172,7 +236,11 @@ func (a *App) ArchiveMovies() {
 			log.Printf("Archive: %s: %v", name, err)
 			continue
 		}
-		stem, other := a.archiveStem(m)
+		stem, other, err := a.archiveStem(m)
+		if err != nil {
+			log.Printf("Archive: %s: %v", name, err)
+			continue
+		}
 		if a.Config.DryRun {
 			log.Printf("[dry run] Archive: would copy %d file(s) of %s (%s) to %s as %q and remove it from Radarr", len(files), name, why, a.Config.MovieArchiveDir, stem)
 			continue
