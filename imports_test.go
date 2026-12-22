@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +51,99 @@ func TestMislabeled(t *testing.T) {
 	}
 }
 
+// importEvent is an import of "Show" (series 5, season 1) in Sonarr's history; one by hand has no download.
+func importEvent(episode, fileID int, download string) map[string]any {
+	return map[string]any{"id": 1000 + fileID, "episodeId": episode, "downloadId": download, "date": "2026-10-16T13:00:00Z", "seriesId": 5, "eventType": "downloadFolderImported",
+		"series": map[string]any{"title": "Show"}, "episode": map[string]any{"seasonNumber": 1, "episodeNumber": episode},
+		"data": map[string]any{"fileId": strconv.Itoa(fileID)}}
+}
+
+// Episodes that aired months ago are checked when their file was imported within the window.
+func TestCheckImportsOfOlderEpisodes(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	file := func(id int, group, res string, age time.Duration) map[string]any {
+		return map[string]any{"id": id, "size": 1200 << 20, "dateAdded": now.Add(-age).Format(time.RFC3339), "releaseGroup": group,
+			"quality":   map[string]any{"quality": map[string]any{"resolution": 1080}},
+			"mediaInfo": map[string]any{"runTime": "1:00:00", "resolution": res}}
+	}
+	const day = 24 * time.Hour
+	sonarrDown := true
+	var failed []string
+	grabbed := func(id int, date, download string) map[string]any {
+		return map[string]any{"id": id, "eventType": "grabbed", "date": date, "downloadId": download}
+	}
+	history := map[string][]any{ // by episode
+		// pack A was imported, a better copy of episode 1 is still downloading
+		"1": {grabbed(7, "2026-10-15T10:00:00Z", "A"), importEvent(1, 201, "A"), grabbed(8, "2026-12-22T19:00:00Z", "B")},
+		"4": {grabbed(14, "2026-10-15T10:00:00Z", "A"), importEvent(4, 205, "A")},
+		"5": {grabbed(15, "2026-10-15T10:00:00Z", "C"), importEvent(5, 206, "")},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var answer any
+		switch call := r.Method + " " + r.URL.Path; {
+		case strings.HasPrefix(r.URL.Path, "/sonarr/") && sonarrDown:
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		case call == "GET /sonarr/api/v3/calendar": // selects by air date: none of these
+			answer = []any{}
+		case call == "GET /sonarr/api/v3/history/since":
+			if q := r.URL.Query(); q.Get("date") != "2026-12-08T20:00:00Z" || q.Get("eventType") != "downloadFolderImported" {
+				t.Errorf("history/since query %s", r.URL.RawQuery)
+			}
+			// 200 was replaced by 201: Sonarr no longer has that file
+			answer = []any{importEvent(1, 200, "OLD"), importEvent(1, 201, "A"), importEvent(2, 202, "D"), importEvent(3, 203, "E"),
+				importEvent(4, 205, "A"), importEvent(5, 206, "")}
+		case call == "GET /sonarr/api/v3/episodefile" && r.URL.Query().Get("seriesId") == "5":
+			answer = []any{file(201, "OldFake", "1280x720", day), file(202, "OldGood", "1920x1080", day),
+				file(203, "TooOld", "1280x720", 15*day), file(204, "TooOld", "1280x720", 90*day),
+				file(205, "OldFake", "1280x720", day), file(206, "ByHand", "1280x720", day)}
+		case call == "GET /sonarr/api/v3/history":
+			answer = map[string]any{"records": history[r.URL.Query().Get("episodeId")]}
+		case strings.HasPrefix(call, "POST /sonarr/api/v3/history/failed/"):
+			failed = append(failed, strings.TrimPrefix(r.URL.Path, "/sonarr/api/v3/history/failed/"))
+			for _, episode := range []string{"1", "4"} { // Sonarr fails the whole download
+				history[episode] = append(history[episode], map[string]any{"id": 20, "eventType": "downloadFailed", "date": "2026-12-22T20:00:00Z", "downloadId": "A"})
+			}
+			return
+		case call == "GET /radarr/api/v3/movie":
+			answer = []any{map[string]any{"id": 1, "title": "Film", "year": 1999, "movieFile": file(301, "MovieGroup", "1920x1080", day)}}
+		default:
+			t.Errorf("unexpected %s?%s", call, r.URL.RawQuery)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer srv.Close()
+	a := newTestApp(t)
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow = 14 * day
+	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+	a.Sonarr, a.Radarr = NewSonarr(srv.URL+"/sonarr", "k"), NewArr(srv.URL+"/radarr", "k")
+
+	groups := func() string {
+		return strings.Join(slices.Sorted(maps.Keys(a.groupStats().Groups)), ",")
+	}
+	a.CheckImports()
+	if got := groups(); got != "moviegroup" {
+		t.Errorf("Sonarr down: measured groups %q, want only the movie's", got)
+	}
+	sonarrDown = false
+	a.CheckImports()
+	a.CheckImports()
+	if got := groups(); got != "byhand,moviegroup,oldfake,oldgood" {
+		t.Errorf("measured groups %q, want the movie and the episodes imported yesterday", got)
+	}
+	if got := strings.Join(failed, ","); got != "7" {
+		t.Errorf("failed grabs %q, want only the imported pack's grab (7), once", got)
+	}
+	var out strings.Builder
+	metrics.Write(&out)
+	if want := `curator_recent_import_mb_per_minute{app="sonarr",item="Show S01E01",group="OldFake"} 20`; !strings.Contains(out.String(), want) {
+		t.Errorf("metrics lack %s", want)
+	}
+}
+
 func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
 	added := now.Add(-24 * time.Hour).Format(time.RFC3339)
@@ -57,27 +154,30 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var failed []string
-	calendar := []map[string]any{}
-	for i := 1; i <= 3; i++ { // three starved files from one group
-		calendar = append(calendar, map[string]any{"id": i, "seasonNumber": 1, "episodeNumber": i,
-			"series": map[string]any{"title": "Show"}, "episodeFile": epFile(100+i, "TinyRip", 400<<20, "1920x1080", 1080)})
+	var events, episodeFiles []map[string]any
+	for i := 1; i <= 4; i++ {
+		events = append(events, importEvent(i, 100+i, fmt.Sprintf("D%d", i)))
 	}
-	calendar = append(calendar, map[string]any{"id": 4, "seasonNumber": 1, "episodeNumber": 4, "series": map[string]any{"title": "Show"},
-		"episodeFile": epFile(104, "Fake", 2000<<20, "1280x720", 1080)}) // a "1080p" that is 720p
+	for i := 1; i <= 3; i++ { // three starved files from one group
+		episodeFiles = append(episodeFiles, epFile(100+i, "TinyRip", 400<<20, "1920x1080", 1080))
+	}
+	episodeFiles = append(episodeFiles, epFile(104, "Fake", 2000<<20, "1280x720", 1080)) // a "1080p" that is 720p
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case r.URL.Path == "/api/v3/calendar":
-			json.NewEncoder(w).Encode(calendar)
+		case r.URL.Path == "/api/v3/history/since":
+			json.NewEncoder(w).Encode(events)
+		case r.URL.Path == "/api/v3/episodefile":
+			json.NewEncoder(w).Encode(episodeFiles)
 		case r.URL.Path == "/api/v3/history": // Sonarr: paged, all event types
 			if r.URL.Query().Get("episodeId") != "4" {
 				t.Errorf("history query %s", r.URL.RawQuery)
 			}
 			json.NewEncoder(w).Encode(map[string]any{"records": []map[string]any{
-				{"id": 7, "eventType": "grabbed", "date": "2026-10-16T10:00:00Z"},
-				{"id": 9, "eventType": "grabbed", "date": "2026-10-16T12:00:00Z"},
-				{"id": 11, "eventType": "downloadFolderImported", "date": "2026-10-16T13:00:00Z"}}})
+				{"id": 7, "eventType": "grabbed", "date": "2026-10-16T10:00:00Z", "downloadId": "OLD"},
+				{"id": 9, "eventType": "grabbed", "date": "2026-10-16T12:00:00Z", "downloadId": "D4"},
+				{"id": 11, "eventType": "downloadFolderImported", "date": "2026-10-16T13:00:00Z", "downloadId": "D4"}}})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/history/failed/") && r.Method == http.MethodPost:
 			failed = append(failed, strings.TrimPrefix(r.URL.Path, "/api/v3/history/failed/"))
 		default:
@@ -94,7 +194,7 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	a.CheckImports()
 	a.CheckImports() // each file counts once, each mislabeled file is flagged once
 	if strings.Join(failed, ",") != "9" {
-		t.Errorf("failed grabs %v, want the latest grab (9) of the mislabeled file, once", failed)
+		t.Errorf("failed grabs %v, want the grab (9) of the mislabeled file, once", failed)
 	}
 	g := a.groupStats()
 	if n := len(g.Groups["tinyrip"]); n != 3 {

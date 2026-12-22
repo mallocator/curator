@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ type importFile struct {
 		Resolution string `json:"resolution"` // "1920x1080"
 	}
 	HistoryQuery string // Sonarr "history?episodeId=1&pageSize=50" (paged), Radarr "history/movie?movieId=2" (a list)
+	DownloadID   string // Sonarr: the download this file was imported from, empty when imported by hand
 }
 
 // minutes parses Sonarr/Radarr runtimes ("1:04:32", "44:10").
@@ -260,7 +262,8 @@ func (s *Arr) markFailed(id int) error {
 	return s.do("POST", fmt.Sprintf("/api/v3/history/failed/%d", id), nil, nil)
 }
 
-// flagMislabeled marks the file's last grab as failed: the app blocklists that release and searches again.
+// flagMislabeled marks the file's grab as failed: the app blocklists that release and searches again. For Sonarr that is
+// the grab of the file's own download, as a newer one may be a better copy still downloading; for Radarr the newest.
 func (a *App) flagMislabeled(app *Arr, f importFile) bool {
 	hist, err := app.history(f.HistoryQuery)
 	if err != nil {
@@ -268,10 +271,21 @@ func (a *App) flagMislabeled(app *Arr, f importFile) bool {
 		return false
 	}
 	id := 0
-	latest := ""
-	for _, h := range hist {
-		if h.EventType == "grabbed" && h.Date > latest {
-			id, latest = h.ID, h.Date
+	if f.App == "Sonarr" {
+		grab, failed := fileGrab(slices.DeleteFunc(hist, func(h arrEvent) bool {
+			return h.DownloadID == "" || h.DownloadID != f.DownloadID
+		}))
+		if failed { // by hand, or with another episode of the same season pack
+			log.Printf("Imports (%s): %s is mislabeled (%s for %dp), its download is already marked failed", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
+			return true
+		}
+		id = grab.ID
+	} else {
+		latest := ""
+		for _, h := range hist {
+			if h.EventType == "grabbed" && h.Date > latest {
+				id, latest = h.ID, h.Date
+			}
 		}
 	}
 	if id == 0 {
@@ -320,27 +334,49 @@ func (r arrFileResource) importFile(key, app, name, history string) (importFile,
 	return f, true
 }
 
+// sonarrImports reads the import history, not the calendar: that one selects by air date and misses late upgrades and
+// old seasons. Files come per series: a replaced or deleted one is absent there, while asking for its ID is an error.
 func (a *App) sonarrImports(now time.Time) ([]importFile, error) {
-	q := url.Values{"start": {now.Add(-a.Config.UpgradeWindow).UTC().Format(time.RFC3339)}, "end": {now.UTC().Format(time.RFC3339)},
-		"includeSeries": {"true"}, "includeEpisodeFile": {"true"}}
-	var eps []struct {
-		ID            int                    `json:"id"`
-		SeasonNumber  int                    `json:"seasonNumber"`
-		EpisodeNumber int                    `json:"episodeNumber"`
-		Series        struct{ Title string } `json:"series"`
-		EpisodeFile   *arrFileResource       `json:"episodeFile"`
+	q := url.Values{"date": {now.Add(-a.Config.UpgradeWindow).UTC().Format(time.RFC3339)}, "eventType": {"downloadFolderImported"},
+		"includeSeries": {"true"}, "includeEpisode": {"true"}}
+	var events []struct {
+		EpisodeID  int                    `json:"episodeId"`
+		DownloadID string                 `json:"downloadId"`
+		SeriesID   int                    `json:"seriesId"`
+		Series     struct{ Title string } `json:"series"`
+		Episode    struct {
+			SeasonNumber  int `json:"seasonNumber"`
+			EpisodeNumber int `json:"episodeNumber"`
+		} `json:"episode"`
+		Data struct {
+			FileID string `json:"fileId"`
+		} `json:"data"`
 	}
-	if err := a.Sonarr.do("GET", "/api/v3/calendar?"+q.Encode(), nil, &eps); err != nil {
+	if err := a.Sonarr.do("GET", "/api/v3/history/since?"+q.Encode(), nil, &events); err != nil {
 		return nil, err
 	}
+	files := map[string]arrFileResource{} // by file ID
+	read := map[int]bool{}                // series
 	var out []importFile
-	for _, e := range eps {
-		if e.EpisodeFile == nil {
+	for _, e := range events {
+		if !read[e.SeriesID] {
+			read[e.SeriesID] = true
+			var fs []arrFileResource
+			if err := a.Sonarr.do("GET", fmt.Sprintf("/api/v3/episodefile?seriesId=%d", e.SeriesID), nil, &fs); err != nil {
+				return nil, err
+			}
+			for _, f := range fs {
+				files[strconv.Itoa(f.ID)] = f
+			}
+		}
+		file, ok := files[e.Data.FileID]
+		if !ok {
 			continue
 		}
-		name := fmt.Sprintf("%s S%02dE%02d", e.Series.Title, e.SeasonNumber, e.EpisodeNumber)
-		if f, ok := e.EpisodeFile.importFile(fmt.Sprintf("sonarr:%d", e.EpisodeFile.ID), "Sonarr", name,
-			fmt.Sprintf("history?episodeId=%d&pageSize=50", e.ID)); ok && now.Sub(f.Added) <= a.Config.UpgradeWindow {
+		name := fmt.Sprintf("%s S%02dE%02d", e.Series.Title, e.Episode.SeasonNumber, e.Episode.EpisodeNumber)
+		if f, ok := file.importFile("sonarr:"+e.Data.FileID, "Sonarr", name,
+			fmt.Sprintf("history?episodeId=%d&pageSize=50", e.EpisodeID)); ok && now.Sub(f.Added) <= a.Config.UpgradeWindow {
+			f.DownloadID = e.DownloadID
 			out = append(out, f)
 		}
 	}
