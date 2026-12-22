@@ -19,7 +19,12 @@ type fakeSonarr struct {
 	files     map[int]SonarrEpisodeFile // episode file id -> file
 	deleted   []int
 	unmonitor []int
+	calls     []string // the changes asked for, in order, also those answered with an error
 	fail      bool
+
+	unmonitorStatus int           // answer to the unmonitor call; 0 works
+	unmonitorDelay  time.Duration // before the unmonitor call is answered
+	deleteStatus    int           // answer to deleting a file; 0 works
 }
 
 func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server) {
@@ -75,6 +80,12 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 			fmt.Sscan(r.URL.Query().Get("seriesId"), &id)
 			enc.Encode(episodes[id])
 		case r.URL.Path == "/api/v3/episode/monitor" && r.Method == http.MethodPut:
+			f.calls = append(f.calls, "unmonitor")
+			time.Sleep(f.unmonitorDelay)
+			if f.unmonitorStatus != 0 {
+				http.Error(w, "boom", f.unmonitorStatus)
+				return
+			}
 			var body struct {
 				EpisodeIDs []int `json:"episodeIds"`
 				Monitored  bool  `json:"monitored"`
@@ -93,6 +104,11 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 				return
 			}
 			if r.Method == http.MethodDelete {
+				f.calls = append(f.calls, "delete")
+				if f.deleteStatus != 0 {
+					http.Error(w, "boom", f.deleteStatus)
+					return
+				}
 				os.Remove(file.Path)
 				delete(f.files, id)
 				f.deleted = append(f.deleted, id)

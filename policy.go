@@ -145,9 +145,13 @@ func (a *App) applyWithoutSonarrFile(it PendingItem, series *SonarrSeries, actio
 	})
 }
 
-// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks, and unmonitors the episode.
+// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks. The episode is unmonitored
+// before the delete: a monitored episode without a file is downloaded again. If a step fails, the later ones wait for
+// the next check, which starts over; an archive copy that is already there counts as done.
 func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
+	counted := "episode_deleted"
 	if action == "archive" {
+		counted = "episode_archived" // once it is finished, not per try
 		dst := archiveDst(file.Path)
 		if a.Config.DryRun {
 			log.Printf("[dry run] %s: would copy %s to %s, then delete it in Sonarr", it, file.Path, dst)
@@ -157,7 +161,6 @@ func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpi
 			return false, fmt.Errorf("archiving to %s: %w", dst, err)
 		}
 		log.Printf("%s: archived to %s", it, dst)
-		metrics.Inc("curator_actions_total", "action", "episode_archived")
 	} else if a.Config.DryRun {
 		log.Printf("[dry run] %s: would delete %s in Sonarr", it, file.Path)
 		return true, nil
@@ -165,18 +168,19 @@ func (a *App) applySonarrFile(it PendingItem, ep *SonarrEpisode, file *SonarrEpi
 
 	if err := a.deletable(file.Path); err != nil {
 		log.Printf("%s: refusing to delete: %v", it, err)
+		if action == "archive" {
+			metrics.Inc("curator_actions_total", "action", counted)
+		}
 		return true, nil
 	}
-	if err := a.Sonarr.DeleteEpisodeFile(file.ID); err != nil {
-		return false, err
-	}
 	if err := a.Sonarr.Unmonitor(ep.ID); err != nil {
-		log.Printf("%s: deleted, but unmonitoring failed: %v", it, err)
+		return false, fmt.Errorf("keeping the file until Sonarr stops monitoring the episode: %w", err)
 	}
-	log.Printf("%s: deleted %s and unmonitored the episode", it, file.Path)
-	if action != "archive" {
-		metrics.Inc("curator_actions_total", "action", "episode_deleted")
+	if err := a.Sonarr.DeleteEpisodeFile(file.ID); err != nil {
+		return false, fmt.Errorf("unmonitored the episode, but deleting its file failed: %w", err)
 	}
+	log.Printf("%s: unmonitored the episode and deleted %s", it, file.Path)
+	metrics.Inc("curator_actions_total", "action", counted)
 	metrics.Add("curator_freed_bytes_total", float64(file.Size))
 	return true, nil
 }

@@ -1,21 +1,36 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 const gaveUpSeries = `curator_actions_total{action="cleanup_gave_up"}`
+const archivedSeries = `curator_actions_total{action="episode_archived"}`
 
 func counterValue(series string) float64 {
 	metrics.mu.Lock()
 	defer metrics.mu.Unlock()
 	return metrics.counters[series]
+}
+
+// captureLog collects what is logged until the test ends.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &buf
 }
 
 // checkOften runs more checks than an item has attempts.
@@ -59,6 +74,98 @@ func TestSonarrOutageKeepsEpisode(t *testing.T) {
 			a.ProcessDue()
 			if len(a.Queue.Items()) != 0 || len(fs.deleted) != 1 {
 				t.Fatalf("after the outage: queue %+v, deleted %v", a.Queue.Items(), fs.deleted)
+			}
+		})
+	}
+}
+
+// Sonarr answers the lookups but not the unmonitor call: deleting the file anyway would leave a monitored episode
+// without a file, which the upgrade search downloads again.
+func TestUnmonitorOutageKeepsFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		series  string
+		episode [2]int
+		fail    func(a *App, fs *fakeSonarr)
+	}{
+		{"delete, 500", "The Simpsons", [2]int{38, 2}, func(_ *App, fs *fakeSonarr) { fs.unmonitorStatus = 500 }},
+		{"delete, 503", "The Simpsons", [2]int{38, 2}, func(_ *App, fs *fakeSonarr) { fs.unmonitorStatus = 503 }},
+		{"delete, timeout", "The Simpsons", [2]int{38, 2}, func(a *App, fs *fakeSonarr) {
+			a.Sonarr.Client.Timeout, fs.unmonitorDelay = 20*time.Millisecond, 30*time.Millisecond
+			fs.unmonitorStatus = 503 // nobody reads it: the change must not count as made
+		}},
+		{"archive, 503", "Futurama", [2]int{11, 10}, func(_ *App, fs *fakeSonarr) { fs.unmonitorStatus = 503 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fs := appWithSonarr(t)
+			logs := captureLog(t)
+			before, archived := counterValue(gaveUpSeries), counterValue(archivedSeries)
+			timeout := a.Sonarr.Client.Timeout
+			tc.fail(a, fs)
+			watch(a, tc.series, tc.episode[0], tc.episode[1], 25*time.Hour)
+			checkOften(a)
+			wantStillQueued(t, a, before)
+			fs.mu.Lock()
+			if slices.Contains(fs.calls, "delete") {
+				t.Errorf("deleted without unmonitoring: %v", fs.calls)
+			}
+			fs.unmonitorStatus, fs.unmonitorDelay = 0, 0
+			fs.mu.Unlock()
+			if strings.Contains(logs.String(), "unmonitored") {
+				t.Errorf("the log says unmonitored:\n%s", logs)
+			}
+			if got := counterValue(archivedSeries); got != archived {
+				t.Errorf("counted %v archived episodes before one was finished", got-archived)
+			}
+
+			a.Sonarr.Client.Timeout = timeout
+			a.ProcessDue()
+			if len(a.Queue.Items()) != 0 || len(fs.deleted) != 1 || len(fs.unmonitor) == 0 {
+				t.Fatalf("after the outage: queue %+v, deleted %v, unmonitored %v", a.Queue.Items(), fs.deleted, fs.unmonitor)
+			}
+			if !strings.Contains(logs.String(), "unmonitored") {
+				t.Errorf("the log doesn't say unmonitored:\n%s", logs)
+			}
+		})
+	}
+}
+
+// An unmonitor call Sonarr refuses (not an outage) uses an attempt; the file stays.
+func TestRefusedUnmonitorCountsAttempt(t *testing.T) {
+	a, fs := appWithSonarr(t)
+	fs.unmonitorStatus = http.StatusBadRequest
+	watch(a, "The Simpsons", 38, 2, 25*time.Hour)
+	a.ProcessDue()
+	if items := a.Queue.Items(); len(items) != 1 || items[0].Attempts != 1 || len(fs.deleted) != 0 {
+		t.Fatalf("queue %+v, deleted %v", items, fs.deleted)
+	}
+}
+
+// The delete fails after the unmonitoring worked: the next check does both again and finishes.
+func TestDeleteFailsAfterUnmonitor(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		attempts int
+	}{
+		{"500: can't remove this file", 500, 1},
+		{"503: an outage", 503, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fs := appWithSonarr(t)
+			fs.deleteStatus = tc.status
+			watch(a, "Futurama", 11, 10, 25*time.Hour)
+			a.ProcessDue()
+			if items := a.Queue.Items(); len(items) != 1 || items[0].Attempts != tc.attempts {
+				t.Fatalf("after the failed delete: queue %+v, want %d attempts", items, tc.attempts)
+			}
+			fs.deleteStatus = 0
+			a.ProcessDue()
+			if len(a.Queue.Items()) != 0 || len(fs.deleted) != 1 {
+				t.Fatalf("next check: queue %+v, deleted %v", a.Queue.Items(), fs.deleted)
+			}
+			if want := []string{"unmonitor", "delete", "unmonitor", "delete"}; !slices.Equal(fs.calls, want) {
+				t.Fatalf("calls %v, want %v", fs.calls, want)
 			}
 		})
 	}
