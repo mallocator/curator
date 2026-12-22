@@ -130,9 +130,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    higher resolution, or the same at 1.5x the size. The archive step then copies it next to the old version (nothing in
    the archive is replaced) and Jellyfin merges them. Each step is an issue comment; the issue is resolved when the new
    version is in the archive. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
-   restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, or Radarr doesn't
-   answer the search, nothing is grabbed and the next run tries again; only a 404 from Radarr counts as the movie having
-   left it.
+   restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, nothing is grabbed.
+   Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
+   the movie having left it.
 
     **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind the
     current file as failed, so Sonarr blocklists that release (for a season pack: the whole pack) and searches again.

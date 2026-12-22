@@ -58,7 +58,7 @@ type fakeUpgradeEnv struct {
 	deleted     []string
 	tagsCreated []string
 	versions    []map[string]any // jellyfin media sources
-	fail        map[string]int   // path -> status it answers with instead
+	fail        map[string]int   // "METHOD path" -> status it answers with instead
 }
 
 func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
@@ -70,7 +70,7 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if code := env.fail[p]; code != 0 {
+		if code := env.fail[r.Method+" "+p]; code != 0 {
 			http.Error(w, "down", code)
 			return
 		}
@@ -263,7 +263,7 @@ func TestSeerrUpgradeWaitsForJellyfinVersions(t *testing.T) {
 			env.issues = []map[string]any{videoIssue(5, 754, 2)}
 			env.versions = []map[string]any{{"Size": 8 << 30, "MediaStreams": []map[string]any{{"Type": "Video", "Height": 800, "Width": 1920}}}}
 			env.releases = []arrRelease{upRel("FaceOff.720p", 720, 3, true), upRel("FaceOff.2160p", 2160, 25, true)}
-			env.fail = map[string]int{path: http.StatusServiceUnavailable}
+			env.fail = map[string]int{"GET " + path: http.StatusServiceUnavailable}
 
 			a.SeerrUpgrades()
 			rec := a.seerrUpgradeLog().items[5]
@@ -307,7 +307,7 @@ func TestSeerrUpgradeOnlyStatus404IsDone(t *testing.T) {
 	rec := &seerrUpgradeRecord{Tmdb: 754, Title: "Face/Off (1997)", Stage: "grabbed", RadarrID: 1404, GrabbedAt: a.now(), Release: "FaceOff.2160p"}
 	a.seerrUpgradeLog().items[5] = rec
 
-	env.fail = map[string]int{"/api/v3/movie/1404": http.StatusServiceUnavailable}
+	env.fail = map[string]int{"GET /api/v3/movie/1404": http.StatusServiceUnavailable}
 	a.SeerrUpgrades()
 	if len(env.comments) != 0 || len(env.resolved) != 0 || rec.Stage != "grabbed" {
 		t.Fatalf("Radarr down: comments %v resolved %v stage %q", env.comments, env.resolved, rec.Stage)
@@ -320,14 +320,17 @@ func TestSeerrUpgradeOnlyStatus404IsDone(t *testing.T) {
 	}
 }
 
-func TestSeerrUpgradeFailedReleaseSearch(t *testing.T) {
+func TestSeerrUpgradeFailedSearchOrGrab(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		code  int
-		retry bool // on the next run instead of a day later
+		name   string
+		method string // GET searches, POST grabs
+		code   int
+		retry  bool // on the next run instead of a day later
 	}{
-		{"outage", http.StatusServiceUnavailable, true},
-		{"refused", http.StatusBadRequest, false},
+		{"search outage", http.MethodGet, http.StatusServiceUnavailable, true},
+		{"search refused", http.MethodGet, http.StatusBadRequest, false},
+		{"grab outage", http.MethodPost, http.StatusServiceUnavailable, true},
+		{"grab refused", http.MethodPost, http.StatusBadRequest, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, srv := newFakeUpgradeEnv(t)
@@ -337,11 +340,11 @@ func TestSeerrUpgradeFailedReleaseSearch(t *testing.T) {
 			last := now.Add(-25 * time.Hour)
 			rec := &seerrUpgradeRecord{Tmdb: 754, Stage: "searching", Started: last, LastSearch: last}
 			a.seerrUpgradeLog().items[5] = rec
-			env.fail = map[string]int{"/api/v3/release": tc.code}
+			env.fail = map[string]int{tc.method + " /api/v3/release": tc.code}
 
 			a.SeerrUpgrades()
 			if len(env.grabbed) != 0 || len(env.comments) != 0 || rec.Stage != "searching" || rec.LastSearch.Equal(last) != tc.retry {
-				t.Fatalf("search failed: grabbed %v comments %v record %+v", env.grabbed, env.comments, rec)
+				t.Fatalf("request failed: grabbed %v comments %v record %+v", env.grabbed, env.comments, rec)
 			}
 
 			env.fail = nil

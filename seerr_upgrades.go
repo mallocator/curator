@@ -355,6 +355,9 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	}
 	if err := a.Radarr.Grab(r); err != nil {
 		log.Printf("Seerr upgrades: %s: grabbing %s: %v", rec.Title, r.Title, err)
+		if errors.Is(err, errOutage) {
+			rec.LastSearch = last // the next run tries again
+		}
 		return
 	}
 	rec.Stage, rec.GrabbedAt, rec.Release = "grabbed", a.now(), r.Title
