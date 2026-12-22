@@ -53,6 +53,55 @@ func TestFindEpisodeFiles(t *testing.T) {
 	}
 }
 
+func TestFindEpisodeFilesByFolder(t *testing.T) {
+	for folder, match := range map[string]bool{
+		"Dark S01":                true,
+		"Dark Season 1":           true,
+		"Dark - Season 01":        true,
+		"Dark (2017)":             true,
+		"Dark.2017.S01.1080p":     true,
+		"Dark.S01E01-E10.1080p":   true,
+		"Dark (2017) [1080p]":     true,
+		"Dark (2017) {tvdb-1234}": true,
+		"Dark":                    true,
+		"Dark Seasons 1-3":        true,
+		"Dark S01-S03 COMPLETE":   true,
+		"Dark {imdb-tt5753856}":   true,
+		"Dark.S01.2160p.NF.WEB-DL.DDP5.1.Atmos.HDR.H.265-NTb": true,
+		"Dark.S01.1080p.WEB.h264-CAKES[EZTVx.to]":             true,
+		"Dark Matter S01":          false,
+		"Dark Matter (2024)":       false,
+		"Dark.Matter.2024.S01":     false,
+		"Dark 2017 Matter S01":     false,
+		"Dark Web S01":             false,
+		"Darks 01":                 false,
+		"Dark S01mething":          false,
+		"Darkness":                 false,
+		"Dark S01 22":              false,
+		"Dark S01 Matter":          false,
+		"Dark S01-Matter":          false,
+		"Dark S01 1080p Matter":    false,
+		"Dark.S01.x265-GRP Matter": false,
+		"Dark IMDb Originals S01":  false,
+		"Dark IMDb":                false,
+		"Dark TVDB S01":            false,
+		"Dark S01 (2024)":          false, // a year here is not compared with the show's, so the file stays
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, folder, "S01E02.mkv")
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		files, unclear := findEpisodeFiles([]string{dir}, PendingItem{Series: "Dark", Season: 1, Episode: 2}, watchedShow{})
+		if (len(files) == 1) != match || len(unclear) != 0 {
+			t.Errorf("folder %q: found %v, unclear %v, want match %v", folder, files, unclear, match)
+		}
+	}
+}
+
 func nameRuleApp(t *testing.T) (*App, string) {
 	a := newTestApp(t)
 	dl := t.TempDir()
@@ -209,20 +258,18 @@ func TestReleaseShowName(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		release, want string
-		folder        bool
 		year          int
 		ok            bool
 	}{
-		{"badmonkey2024", "badmonkey", false, 2024, true},
-		{"badmonkey2024", "bad", false, 0, false},
-		{"lucky", "lucky", false, 0, true},
-		{"1883", "1883", false, 0, true},
-		{"badmonkey2024s01", "badmonkey", true, 2024, true},
-		{"badmonkeys01", "badmonkey", true, 0, true},
-		{"badmonkeys01", "", true, 0, false},
+		{"badmonkey2024", "badmonkey", 2024, true},
+		{"badmonkey2024", "bad", 0, false},
+		{"lucky", "lucky", 0, true},
+		{"1883", "1883", 0, true},
+		{"badmonkey2024s01", "badmonkey", 0, false},
+		{"badmonkey", "", 0, false},
 	} {
-		if year, ok := releaseYear(tc.release, tc.want, tc.folder); year != tc.year || ok != tc.ok {
-			t.Errorf("releaseYear(%q, %q, %v) = %d %v", tc.release, tc.want, tc.folder, year, ok)
+		if year, ok := releaseYear(tc.release, tc.want); year != tc.year || ok != tc.ok {
+			t.Errorf("releaseYear(%q, %q) = %d %v", tc.release, tc.want, year, ok)
 		}
 	}
 }

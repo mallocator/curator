@@ -76,21 +76,47 @@ type watchedShow struct {
 	Shared bool // Sonarr or the name rules have another show with this name
 }
 
-// leadingYear matches a release year right after the show name in a normalized name ("2024", "2024s01").
-var leadingYear = regexp.MustCompile(`^(?:19|20)\d{2}(?:\D|$)`)
+// yearOnly matches what may follow the show name in a normalized name: a release year.
+var yearOnly = regexp.MustCompile(`^(?:19|20)\d{2}$`)
 
 // releaseYear compares a file's normalized show name with the wanted one, allowing a release year after it
-// ("badmonkey2024"), which it returns (0: none). With more, anything may follow, as in a folder name.
-func releaseYear(release, want string, more bool) (year int, ok bool) {
+// ("badmonkey2024"), which it returns (0: none).
+func releaseYear(release, want string) (year int, ok bool) {
 	rest, ok := strings.CutPrefix(release, want)
 	if !ok || want == "" {
 		return 0, false
 	}
-	if leadingYear.MatchString(rest) {
-		year, _ = strconv.Atoi(rest[:4])
-		rest = rest[4:]
+	if yearOnly.MatchString(rest) {
+		year, _ = strconv.Atoi(rest)
+		return year, true
 	}
-	return year, more || rest == ""
+	return 0, rest == ""
+}
+
+// What may follow the show name and year in a folder name. The first detail must be one that can't be part of a show
+// name: "web" there would take "Dark Web" for "Dark".
+const (
+	folderSep    = `[\s._\-\[\](){}]+`
+	folderCodec  = `(?:[xh][. ]?26[45]|hevc|avc|av1|xvid)`
+	folderMarker = `(?:s\d{1,2}(?:[\s._]?e\d{1,3})?(?:-[se]?\d{1,3})?|(?:seasons?|series)[\s._-]*\d{1,2}(?:-\d{1,2})?|\d{3,4}p|4k|uhd|blu-?ray|web-?dl|` +
+		`webrip|hdtv|` + folderCodec + `|(?:tvdb|tmdb)(?:id)?[-=\s]?\d+|imdb(?:id)?[-=\s]?tt\d+)`
+	folderDetail = `(?:` + folderMarker + `|web|bdrip|brrip|dvdrip|hdrip|remux|proper|repack|internal|complete|` +
+		`hdr(?:10)?(?:\+|plus)?|dv|dovi|sdr|(?:8|10)-?bit|amzn|nf|dsnp|hmax|hulu|atvp|pcok|multi|` +
+		`(?:ddp?|dd\+|aac|e?ac3|dts(?:-?hd)?(?:[\s.-]?ma)?|truehd|atmos|flac|opus)(?:[\s.]?\d\.\d)?|\d\.\d)`
+	folderGroup = folderCodec + `-\w+(?:\[[\w.]+\])?` // the release group: "x264-NTb[site]"
+)
+
+// folderName splits a folder name into the show name with its year and the details after it, up to the end.
+var folderName = regexp.MustCompile(`(?i)^(.+?)` + folderSep + folderMarker + `(?:` + folderSep + folderDetail + `)*(?:` +
+	folderSep + folderGroup + `)?(?:` + folderSep + `)?$`)
+
+// folderShowName returns the normalized show name, with its year, of a folder: "Dark (2017) S01 1080p" -> "dark2017".
+// Any other word after the name stays in it ("Dark S01 Matter"), so the folder doesn't match the show "Dark".
+func folderShowName(folder string) string {
+	if m := folderName.FindStringSubmatch(folder); m != nil {
+		folder = m[1]
+	}
+	return titleLetters(folder)
 }
 
 // findEpisodeFiles returns the video files below dirs whose release name matches the show and episode. unclear are
@@ -117,11 +143,10 @@ func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, u
 			if !ok || s != it.Season || e != it.Episode {
 				return nil
 			}
-			inFolder := name == "" // the show name is in the parent folder only ("Show S01/S01E02.mkv")
-			if inFolder {
-				name = titleLetters(filepath.Base(filepath.Dir(path)))
+			if name == "" { // the show name is in the parent folder only ("Show S01/S01E02.mkv")
+				name = folderShowName(filepath.Base(filepath.Dir(path)))
 			}
-			if year, ok := releaseYear(name, want, inFolder); ok {
+			if year, ok := releaseYear(name, want); ok {
 				found, years = append(found, path), append(years, year)
 			}
 			return nil
