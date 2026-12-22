@@ -127,9 +127,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    schedule; the other app's are searched as usual.
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
-   its grab marked failed, so the app blocklists it and searches again. Each release group's measured MB/min (last 20
-   files) is kept; the upgrade search passes over approved releases of groups whose median stays under
-   `IMPORT_MIN_MB_PER_MIN` when the app approved another release too.
+   the grab it came from marked failed, so the app blocklists it and searches again; a newer grab still downloading is
+   left alone, and a movie file imported by hand marks none. Each release group's measured MB/min (last 20 files) is
+   kept; the upgrade search passes over approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN`
+   when the app approved another release too.
 
 12. **Better versions through Seerr** (every `SEERR_UPGRADE_INTERVAL`): a movie already in the library shows as
    available in Seerr (and Moonfin etc.), so it can't be requested again. Reporting a **Video** issue on it (any text)

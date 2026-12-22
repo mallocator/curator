@@ -144,6 +144,61 @@ func TestCheckImportsOfOlderEpisodes(t *testing.T) {
 	}
 }
 
+// A mislabeled movie's own grab is marked failed, never another one of the same movie.
+func TestCheckImportsOfMislabeledMovies(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	event := func(id int, eventType, date, download string) map[string]any {
+		return map[string]any{"id": id, "eventType": eventType, "date": date, "downloadId": download}
+	}
+	imported := func(date, download, client, fileID string) map[string]any {
+		e := event(2, "downloadFolderImported", date, download)
+		e["data"] = map[string]any{"fileId": fileID, "downloadClient": client}
+		return e
+	}
+	fake, better := event(1, "grabbed", "2026-12-20T10:00:00Z", "FAKE"), event(3, "grabbed", "2026-12-22T19:00:00Z", "BETTER")
+	fakeImport := imported("2026-12-20T11:00:00Z", "FAKE", "qBittorrent", "301")
+	for name, c := range map[string]struct {
+		history []any
+		want    string
+	}{
+		"a newer grab is still downloading": {[]any{better, fakeImport, fake}, "1"},
+		"already marked failed":             {[]any{better, event(4, "downloadFailed", "2026-12-21T10:00:00Z", "FAKE"), fakeImport, fake}, ""},
+		"imported by hand":                  {[]any{better, imported("2026-12-22T19:30:00Z", "", "", "301"), fake}, ""},
+		// Radarr takes the only grab still downloading for the one behind a file imported by hand
+		"imported by hand, Radarr guesses the download":  {[]any{imported("2026-12-22T19:30:00Z", "BETTER", "", "301"), better, fake}, ""},
+		"found on disk: only the previous file's import": {[]any{imported("2026-12-20T11:00:00Z", "FAKE", "qBittorrent", "300"), fake}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var failed []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if id, ok := strings.CutPrefix(r.URL.Path, "/api/v3/history/failed/"); ok && r.Method == http.MethodPost {
+					failed = append(failed, id)
+					return
+				}
+				answer := map[string]any{
+					"/api/v3/history/movie": c.history,
+					"/api/v3/movie": []any{map[string]any{"id": 1, "title": "Film", "year": 1999, "movieFile": map[string]any{
+						"id": 301, "dateAdded": now.Add(-time.Hour).Format(time.RFC3339),
+						"quality":   map[string]any{"quality": map[string]any{"resolution": 1080}},
+						"mediaInfo": map[string]any{"runTime": "1:30:00", "resolution": "1280x720"}}}},
+				}[r.URL.Path]
+				_ = json.NewEncoder(w).Encode(answer)
+			}))
+			defer srv.Close()
+			a := newTestApp(t)
+			a.Now = func() time.Time { return now }
+			a.Config.UpgradeWindow = 14 * 24 * time.Hour
+			a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+			a.Radarr = NewArr(srv.URL, "k")
+			a.CheckImports()
+			a.CheckImports()
+			if got := strings.Join(failed, ","); got != c.want {
+				t.Errorf("failed grabs %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
 	added := now.Add(-24 * time.Hour).Format(time.RFC3339)

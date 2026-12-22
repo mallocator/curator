@@ -37,7 +37,7 @@ type importFile struct {
 		Resolution string `json:"resolution"` // "1920x1080"
 	}
 	HistoryQuery string // Sonarr "history?episodeId=1&pageSize=50" (paged), Radarr "history/movie?movieId=2" (a list)
-	DownloadID   string // Sonarr: the download this file was imported from, empty when imported by hand
+	DownloadID   string // Sonarr: the download this file was imported from, empty when imported by hand; Radarr: see radarrDownload
 }
 
 // minutes parses Sonarr/Radarr runtimes ("1:04:32", "44:10").
@@ -238,6 +238,10 @@ type arrEvent struct {
 	Date        string `json:"date"`
 	DownloadID  string `json:"downloadId"`
 	SourceTitle string `json:"sourceTitle"`
+	Data        struct {
+		FileID         string `json:"fileId"`         // imports
+		DownloadClient string `json:"downloadClient"` // imports: empty when imported by hand
+	} `json:"data"`
 }
 
 // history reads "history?episodeId=1&pageSize=50" (Sonarr, paged) or "history/movie?movieId=2" (Radarr, a list).
@@ -262,33 +266,36 @@ func (s *Arr) markFailed(id int) error {
 	return s.do("POST", fmt.Sprintf("/api/v3/history/failed/%d", id), nil, nil)
 }
 
-// flagMislabeled marks the file's grab as failed: the app blocklists that release and searches again. For Sonarr that is
-// the grab of the file's own download, as a newer one may be a better copy still downloading; for Radarr the newest.
+// radarrDownload returns the download the file was imported from. A file found on disk has no import on record; for one
+// imported by hand Radarr may record a grab still downloading as its download, but no download client. Both return "".
+func radarrDownload(hist []arrEvent, f importFile) string {
+	for _, h := range hist {
+		if h.EventType == "downloadFolderImported" && "radarr:"+h.Data.FileID == f.Key && h.Data.DownloadClient != "" {
+			return h.DownloadID
+		}
+	}
+	return ""
+}
+
+// flagMislabeled marks the grab of the file's own download as failed: the app blocklists that release and searches
+// again. A newer grab may be a better copy still downloading; a file without a download has no grab to mark.
 func (a *App) flagMislabeled(app *Arr, f importFile) bool {
 	hist, err := app.history(f.HistoryQuery)
 	if err != nil {
 		log.Printf("Imports (%s): history of %s: %v", f.App, f.Name, err)
 		return false
 	}
-	id := 0
-	if f.App == "Sonarr" {
-		grab, failed := fileGrab(slices.DeleteFunc(hist, func(h arrEvent) bool {
-			return h.DownloadID == "" || h.DownloadID != f.DownloadID
-		}))
-		if failed { // by hand, or with another episode of the same season pack
-			log.Printf("Imports (%s): %s is mislabeled (%s for %dp), its download is already marked failed", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
-			return true
-		}
-		id = grab.ID
-	} else {
-		latest := ""
-		for _, h := range hist {
-			if h.EventType == "grabbed" && h.Date > latest {
-				id, latest = h.ID, h.Date
-			}
-		}
+	if f.App == "Radarr" {
+		f.DownloadID = radarrDownload(hist, f)
 	}
-	if id == 0 {
+	grab, failed := fileGrab(slices.DeleteFunc(hist, func(h arrEvent) bool {
+		return h.DownloadID == "" || h.DownloadID != f.DownloadID
+	}))
+	if failed { // by hand, or with another episode of the same season pack
+		log.Printf("Imports (%s): %s is mislabeled (%s for %dp), its download is already marked failed", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
+		return true
+	}
+	if grab.ID == 0 {
 		log.Printf("Imports (%s): %s is mislabeled (%s for %dp) but has no grab to mark failed", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
 		return true
 	}
@@ -296,7 +303,7 @@ func (a *App) flagMislabeled(app *Arr, f importFile) bool {
 		log.Printf("[dry run] Imports (%s): would mark %s failed (picture %s, released as %dp)", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
 		return false // not recorded: acted on once dry run is off
 	}
-	if err := app.markFailed(id); err != nil {
+	if err := app.markFailed(grab.ID); err != nil {
 		log.Printf("Imports (%s): marking %s failed: %v", f.App, f.Name, err)
 		return false
 	}
