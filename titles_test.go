@@ -96,6 +96,17 @@ func TestAmbiguousShowIsLogged(t *testing.T) {
 	}
 }
 
+func TestAmbiguousListedNameIsLogged(t *testing.T) {
+	a, _ := appWithShows(t, testShow{title: "One Piece", year: 1999}, testShow{title: "One Piece (2023)", year: 2023})
+	a.Config.ArchiveShows = []string{"One Piece"}
+	out := captureLog(t)
+	watch(a, "One Piece (2023)", 1, 1, 25*time.Hour)
+	a.ProcessDue()
+	if s := out.String(); !strings.Contains(s, "ARCHIVE_SHOWS/DELETE_SHOWS (One Piece), not using it: Sonarr has another show with this name") {
+		t.Errorf("log %q", s)
+	}
+}
+
 func TestArchiveKeepsSameNamedShowsApart(t *testing.T) {
 	for _, reversed := range []bool{false, true} {
 		shows := []testShow{{title: "One Piece", year: 1999, tag: 8}, {title: "One Piece (2023)", year: 2023, tag: 8}}
@@ -187,6 +198,10 @@ func TestFileSearchKeepsSameNamedShowsApart(t *testing.T) {
 		"file may be of Sonarr's show":      {[]testShow{{title: "One Piece", year: 1999, tag: 7}}, []string{"One Piece (2023)"}, []string{plain}, "One Piece (2023)", nil},
 		"listed next to Sonarr's show":      {[]testShow{{title: "One Piece", year: 1999, tag: 7}}, []string{"One Piece (2023)"}, []string{plain, dated}, "One Piece (2023)", []string{dated}},
 		"Sonarr can't tell, one is listed":  {[]testShow{{title: "One Piece", year: 1999, tag: 7}, {title: "One Piece (2023)", year: 2023, tag: 7}}, []string{"One Piece (2023)"}, []string{dated}, "One Piece", nil},
+		"listed without year, two shows":    {[]testShow{{title: "One Piece", year: 1999}, {title: "One Piece (2023)", year: 2023}}, []string{"One Piece"}, []string{plain, dated}, "One Piece (2023)", nil},
+		"listed with year, two shows":       {[]testShow{{title: "One Piece", year: 1999}, {title: "One Piece (2023)", year: 2023}}, []string{"One Piece (2023)"}, []string{plain, dated}, "One Piece (2023)", []string{dated}},
+		"listed without year, other show":   {[]testShow{{title: "One Piece", year: 1999}}, []string{"One Piece"}, []string{plain, dated}, "One Piece (2023)", nil},
+		"listed without year, only show":    {[]testShow{{title: "One Piece (2023)", year: 2023}}, []string{"One Piece"}, []string{dated}, "One Piece (2023)", []string{dated}},
 		"non-Latin file name":               {nil, []string{"進撃の巨人"}, []string{"進撃の巨人.S01E01.mkv", "ワンピース.S01E01.mkv", "S01E01.mkv"}, "進撃の巨人", []string{"進撃の巨人.S01E01.mkv"}},
 		"show name in the folder, own year": {nil, []string{"One Piece"}, []string{"One Piece (2023) S01/S01E01.mkv", "One Piece (1999) S01/S01E01.mkv"}, "One Piece (2023)", []string{"One Piece (2023) S01/S01E01.mkv"}},
 	} {

@@ -34,8 +34,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      knows but has no file or tag for (e.g. added by an import list while an RSS rule downloads it).
    - **Shows with the same name** ("One Piece" and "One Piece (2023)") are told apart by the year in the name, in
      Sonarr, in the name rules and in file names. A year may be missing on one side if only one show has the name; two
-     different years never match. When it stays unclear which show was watched, the file is kept and the log says
-     `can't tell which show this is` (Sonarr), `not using it` (name rules) or `may be of another show` (files).
+     different years never match. So if Sonarr has another show with the name, an `ARCHIVE_SHOWS`/`DELETE_SHOWS` entry
+     needs the year: `One Piece (2023)`; without it, it is ignored and Sonarr's tag, if any, applies. When it
+     stays unclear which show was watched, the file is kept and the log says `can't tell which show this is` (Sonarr),
+     `not using it` (name rules) or `may be of another show` (files).
    - Anything else is left alone.
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
@@ -181,7 +183,7 @@ refused and logged.
 | `SIMKL_RULES_FILE` | `/data/simkl-rules.json` | Movies the collection rule already handled (includes legacy cinema decisions) |
 | `SEERR_URL`, `SEERR_API_KEY`, `SEERR_USER_ID` | , , `1` | Seerr for the blocklist (entries attributed to that user) |
 | `PLEX_URL`, `PLEX_COLLECTION_ROOT` | , `/volume1/Video` | Plex local API (no token from an allowed network) for the collection rule |
-| `ARCHIVE_SHOWS`, `DELETE_SHOWS` | | Comma-separated show names for shows not in Sonarr |
+| `ARCHIVE_SHOWS`, `DELETE_SHOWS` | | Comma-separated show names for shows not in Sonarr, with the year if Sonarr has another show with that name: `One Piece (2023)` |
 | `SEARCH_DIRS` | the `USER_FOLDERS` folders | Where name-based rules look for files |
 | `QBT_URL`, `QBT_USER`, `QBT_PASS` | | Enables the torrent sweep; credentials optional on qBittorrent's auth whitelist |
 | `QBT_CA_FILE` | | PEM certificate trusted for an `https` `QBT_URL` instead of the system roots, e.g. the WebUI's self-signed one (its names must include the URL's host). Not needed behind a certificate from a public CA |

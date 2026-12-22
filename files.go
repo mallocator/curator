@@ -156,13 +156,17 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 	if len(names) == 0 {
 		return false, nil
 	}
-	same := sameYear(show.Year, years, false)
+	same := sameYear(show.Year, years, show.Shared)
 	if len(same) == 0 {
-		log.Printf("%s: can't tell whether this is the show in ARCHIVE_SHOWS/DELETE_SHOWS (%s), not using it", it, strings.Join(names, ", "))
+		why := ""
+		if show.Shared {
+			why = ": Sonarr has another show with this name, only an entry with the watched show's year counts"
+		}
+		log.Printf("%s: can't tell whether this is the show in ARCHIVE_SHOWS/DELETE_SHOWS (%s), not using it%s", it, strings.Join(names, ", "), why)
 		return false, nil
 	}
 	name, action := names[same[0]], actions[same[0]]
-	if show.Year == 0 && !show.Shared { // with several in Sonarr, the listed one may not be the watched one
+	if show.Year == 0 {
 		show.Year = years[same[0]]
 	}
 	show.Shared = show.Shared || slices.ContainsFunc(years, func(y int) bool { return y != years[same[0]] })
