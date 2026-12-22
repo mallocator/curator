@@ -137,10 +137,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
     **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind the
     current file as failed, so Sonarr blocklists that release (for a season pack: the whole pack) and searches again.
     Sonarr only takes upgrades, so curator also searches daily and accepts a release Sonarr turns down only because of
-    the existing file, if its format score is at least as high. The current file stays until Sonarr imports the new one;
-    then the issue is resolved. After `SEERR_UPGRADE_DAYS` without another copy curator says so and stops. An issue on a
-    whole season or show, an episode without a file in Sonarr, and anything in the archive get one comment and nothing
-    changes.
+    the existing file, if its format score is at least as high. When Sonarr doesn't answer the search or the grab, the
+    next run tries again. The current file stays until Sonarr imports the new one; then the issue is resolved. After
+    `SEERR_UPGRADE_DAYS` without another copy curator says so and stops. An issue on a whole season or show, an episode
+    without a file in Sonarr, and anything in the archive get one comment and nothing changes.
 
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside

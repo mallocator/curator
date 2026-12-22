@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -187,10 +188,15 @@ func (a *App) searchEpisode(is seerrIssue, rec *seerrUpgradeRecord, l *seerrUpgr
 	if err != nil {
 		return err
 	}
+	last := rec.LastSearch
 	rec.LastSearch = a.now()
+	var down error
 	for _, r := range a.otherCopies(rs, rec.Reported, file.CustomFormatScore) {
 		if err := a.Sonarr.Grab(r); err != nil {
 			log.Printf("Seerr episodes: %s: grabbing %s: %v", rec.Title, r.Title, err)
+			if errors.Is(err, errOutage) {
+				down = err
+			}
 			continue
 		}
 		rec.Release, rec.GrabbedAt = r.Title, a.now()
@@ -199,6 +205,10 @@ func (a *App) searchEpisode(is seerrIssue, rec *seerrUpgradeRecord, l *seerrUpgr
 		a.seerrComment(is.ID, fmt.Sprintf("Downloading another copy of %s: %s (%dp, %.1f GB).", rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30)))
 		metrics.Inc("curator_actions_total", "action", "seerr_episode_grabbed")
 		return nil
+	}
+	if down != nil {
+		rec.LastSearch = last // the next run tries again
+		return fmt.Errorf("no copy grabbed: %w", down)
 	}
 	log.Printf("Seerr episodes: %s: no other copy among %d releases", rec.Title, len(rs))
 	return nil
