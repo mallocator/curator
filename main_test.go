@@ -81,6 +81,53 @@ func TestUnreadableSettingsStopTheStart(t *testing.T) {
 	}
 }
 
+// A main loop without a pause, or a negative time or count, stops the start; all are named at once.
+func TestOutOfRangeSettingsStopTheStart(t *testing.T) {
+	bad := map[string]string{
+		"CHECK_INTERVAL": "0", "GRACE_PERIOD": "-24h", "WATCHED_MAX_AGE": "-4h", "SWEEP_INTERVAL": "-15m",
+		"SWEEP_MAX_REMOVE": "-1", "SEERR_UPGRADE_DAYS": "-14",
+	}
+	for key, value := range bad {
+		t.Setenv(key, value)
+	}
+	_, err := loadConfig()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for key, value := range bad {
+		if want := fmt.Sprintf("%s=%q", key, value); !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q doesn't contain %s", err, want)
+		}
+	}
+	t.Setenv("CHECK_INTERVAL", "-5m")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), `CHECK_INTERVAL="-5m"`) {
+		t.Errorf("negative CHECK_INTERVAL: error %v", err)
+	}
+}
+
+// 0 disables these, acts at once (GRACE_PERIOD) or never gives up (SEERR_UPGRADE_DAYS).
+func TestZeroSettings(t *testing.T) {
+	for _, key := range []string{
+		"GRACE_PERIOD", "SIMKL_INTERVAL", "SWEEP_INTERVAL", "STALL_TIMEOUT", "STOPPED_TIMEOUT", "UPGRADE_INTERVAL",
+		"UPGRADE_LATE_INTERVAL", "STATS_INTERVAL", "SEERR_RECONCILE_INTERVAL", "SEERR_UPGRADE_INTERVAL",
+		"SEERR_UPGRADE_DAYS", "WATCHED_POLL_INTERVAL",
+	} {
+		t.Setenv(key, "0")
+	}
+	c := mustLoadConfig(t)
+	for _, d := range []time.Duration{
+		c.GracePeriod, c.SimklInterval, c.SweepInterval, c.StallTimeout, c.StoppedTimeout, c.UpgradeInterval,
+		c.UpgradeLateInterval, c.StatsInterval, c.SeerrReconcile, c.SeerrUpgradeInterval, c.WatchedPoll,
+	} {
+		if d != 0 {
+			t.Errorf("a setting of 0 was read as %s", d)
+		}
+	}
+	if c.SeerrUpgradeDays != 0 {
+		t.Errorf("SeerrUpgradeDays = %d, want 0", c.SeerrUpgradeDays)
+	}
+}
+
 func TestMapSettings(t *testing.T) {
 	folders := map[string]string{"alice": "/downloads/alice", "mallox": "/downloads/ravi"}
 	for value, want := range map[string]map[string]string{

@@ -19,6 +19,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -244,7 +245,7 @@ func loop(interval time.Duration, fn func()) {
 }
 
 // loadConfig reads the settings. The error names every number, duration and yes/no setting and every
-// USER_FOLDERS and WATCHERS entry that can't be read: a guessed value or dropped entry could delete more, or
+// USER_FOLDERS and WATCHERS entry that can't be read or is out of range: a guessed value or dropped entry could delete more, or
 // sooner, than its owner wants.
 // A DELETE_ROOTS or PROTECTED_DIRS that names no usable folder is an error too.
 func loadConfig() (Config, error) {
@@ -254,7 +255,7 @@ func loadConfig() (Config, error) {
 		OutputDir:     getEnv("OUTPUT_DIR", ""), // marker files are optional (the old Tautulli-era "watched" folder)
 		StateFile:     getEnv("STATE_FILE", "/data/pending.json"),
 		GracePeriod:   env.getDuration("GRACE_PERIOD", 24*time.Hour),
-		CheckInterval: env.getDuration("CHECK_INTERVAL", 5*time.Minute),
+		CheckInterval: env.getInterval("CHECK_INTERVAL", 5*time.Minute),
 		DryRun:        env.getBool("DRY_RUN", false),
 		Debug:         env.getBool("DEBUG", false),
 
@@ -354,15 +355,20 @@ func getEnv(key, defaultValue string) string {
 	return defaultValue
 }
 
-// settings reads typed settings and collects an error for each that can't be read. Unset or empty means the default.
+// settings reads typed settings and collects an error for each that can't be read or is out of range. Unset or empty means the default.
 type settings struct{ errs []error }
 
 func (s *settings) getInt(key string, defaultValue int) int {
-	return readSetting(s, key, defaultValue, strconv.Atoi, "a whole number such as 5")
+	return readSetting(s, key, defaultValue, atLeast(0, strconv.Atoi), "a whole number such as 5, not negative")
 }
 
 func (s *settings) getDuration(key string, defaultValue time.Duration) time.Duration {
-	return readSetting(s, key, defaultValue, time.ParseDuration, "a duration such as 30m or 168h (7 days; there is no unit for days)")
+	return readSetting(s, key, defaultValue, atLeast(0, time.ParseDuration), "a duration such as 30m or 168h (7 days; there is no unit for days), not negative")
+}
+
+// getInterval reads the pause of a loop that can't be switched off: 0 would run it without a pause.
+func (s *settings) getInterval(key string, defaultValue time.Duration) time.Duration {
+	return readSetting(s, key, defaultValue, atLeast(time.Second, time.ParseDuration), "a duration of 1s or more, such as 5m")
 }
 
 func (s *settings) getBool(key string, defaultValue bool) bool {
@@ -414,6 +420,17 @@ func readSetting[T any](s *settings, key string, defaultValue T, parse func(stri
 		return defaultValue
 	}
 	return v
+}
+
+// atLeast makes parse refuse values below lowest.
+func atLeast[T cmp.Ordered](lowest T, parse func(string) (T, error)) func(string) (T, error) {
+	return func(value string) (T, error) {
+		v, err := parse(value)
+		if err == nil && v < lowest {
+			err = strconv.ErrRange
+		}
+		return v, err
+	}
 }
 
 func parseBool(s string) (bool, error) {

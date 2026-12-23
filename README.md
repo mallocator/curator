@@ -238,13 +238,14 @@ old file when they import a better one, so curator never searches, grabs or mark
 ## Configuration
 
 curator doesn't start when a number, duration or yes/no setting, or an entry of `USER_FOLDERS` or `WATCHERS`, can't be
-read: it logs the setting, the value or entry and what works, and exits. With a Docker restart policy the container
-then restarts in a loop until the value is fixed. An unset or empty setting uses its default. Accepted values:
+read or is out of range: it logs the setting, the value or entry and what works, and exits. With a Docker restart
+policy the container then restarts in a loop until the value is fixed. An unset or empty setting uses its default.
+Accepted values:
 
 - **Yes/no** (`DRY_RUN`, `DEBUG`): `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`, in upper or lower case.
 - **Durations**: a number with a unit, such as `90s`, `30m`, `24h` or `1h30m`. There is no unit for days: 7 days are
-  `168h`. `0` needs no unit.
-- **Numbers**: whole numbers such as `5`.
+  `168h`. `0` needs no unit. Negative durations stop the start.
+- **Numbers**: whole numbers such as `5`, not negative.
 - **`USER_FOLDERS` and `WATCHERS`**: `name=value` entries separated by commas. An entry without `=`, or with nothing
   before or after it (a folder of just `/` counts as nothing), stops the start; stray commas don't.
 - **`DELETE_ROOTS`**: one or more folders separated by commas. A value that names no folder, such as just `,` or a
@@ -257,8 +258,8 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `PORT` | `3333` | Webhook server |
 | `OUTPUT_DIR` | | Marker files (one JSON per watched item); off by default, watched items are logged either way |
 | `STATE_FILE` | `/data/pending.json` | Grace-period queue |
-| `GRACE_PERIOD` | `24h` | Time between watching and acting |
-| `CHECK_INTERVAL` | `5m` | How often due episodes and movies are processed |
+| `GRACE_PERIOD` | `24h` | Time between watching and acting; `0` acts at the next check |
+| `CHECK_INTERVAL` | `5m` | How often due episodes and movies are processed; at least `1s` (`0` stops the start, it doesn't disable the check) |
 | `DRY_RUN` | `false` | Log what would happen, change nothing |
 | `SONARR_URL`, `SONARR_API_KEY` | | Enables the Sonarr rules |
 | `DELETE_TAG`, `ARCHIVE_TAG` | `delete-after-watch`, `archive` | Sonarr tag labels; case doesn't matter |
