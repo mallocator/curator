@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,8 @@ type fakeQueue struct {
 	rejected []string
 	removed  []string         // dropped without blocklist and re-search
 	commands []map[string]any // POST /api/v3/command bodies
+	imported []string         // download IDs the history has an import for
+	noHist   bool             // the history request fails
 }
 
 func newFakeQueue(t *testing.T, items []map[string]any) (*fakeQueue, *httptest.Server) {
@@ -29,6 +32,15 @@ func newFakeQueue(t *testing.T, items []map[string]any) (*fakeQueue, *httptest.S
 		switch {
 		case r.URL.Path == "/api/v3/queue" && r.Method == http.MethodGet:
 			json.NewEncoder(w).Encode(map[string]any{"records": f.items})
+		case r.URL.Path == "/api/v3/history" && r.Method == http.MethodGet && !f.noHist:
+			q, events := r.URL.Query(), []arrEvent{}
+			if q.Get("eventType") != "3" {
+				t.Errorf("history query %s, want imports only", r.URL.RawQuery)
+			}
+			if id := q.Get("downloadId"); slices.Contains(f.imported, id) {
+				events = append(events, arrEvent{ID: 1, EventType: "downloadFolderImported", DownloadID: id})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"records": events})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/queue/") && r.Method == http.MethodDelete:
 			q, id := r.URL.Query(), strings.TrimPrefix(r.URL.Path, "/api/v3/queue/")
 			switch {
@@ -178,27 +190,84 @@ func TestCheckDownloadsSampleMessages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.messages, "+"), func(t *testing.T) {
-			_, qsrv := newFakeQbt(t, []Torrent{{Hash: "aaa", State: "stoppedUP", Progress: 1, Size: 1 << 30}}, nil)
 			items := []map[string]any{{"id": 1, "title": "Download", "downloadId": "AAA", "protocol": "torrent",
 				"trackedDownloadState": "importPending", "statusMessages": []map[string]any{{"messages": tt.messages}}}}
-			fs, ssrv := newFakeQueue(t, items)
-			fr, rsrv := newFakeQueue(t, items)
-			a := newTestApp(t)
-			a.Config.SweepMaxRemove = 5
-			a.Qbt = newTestQbt(t, qsrv.URL, "", "")
-			a.Sonarr = NewSonarr(ssrv.URL, "k")
-			a.Radarr = NewArr(rsrv.URL, "k")
-			a.CheckDownloads()
-			want := ""
-			if tt.reject {
-				want = "1"
-			}
-			for name, f := range map[string]*fakeQueue{"Sonarr": fs, "Radarr": fr} {
-				if strings.Join(f.rejected, ",") != want || len(f.removed) != 0 {
-					t.Errorf("%s: rejected %v removed %v, want rejected %q and none removed", name, f.rejected, f.removed, want)
-				}
-			}
+			checkSampleCase(t, items, nil, tt.reject)
 		})
+	}
+}
+
+// The apps report one entry per file they didn't import, after a first entry without messages: a sample next to the
+// real video says nothing about that video.
+func TestCheckDownloadsSampleNextToVideo(t *testing.T) {
+	const (
+		undetermined = "Unable to determine if file is a sample"
+		noSpace      = "Not enough free space"
+		executable   = "Caution: Found executable file with extension: '.exe'"
+		archive      = "Found archive file, might need to be extracted"
+	)
+	tests := []struct {
+		name     string
+		files    [][]string // the messages of each file
+		imported bool       // the app imported another file of the download, which has no entry
+		noHist   bool
+		reject   bool
+	}{
+		{name: "no space, sample", files: [][]string{{noSpace}, {"Sample"}}},
+		{name: "sample, no space", files: [][]string{{"Sample"}, {noSpace}}},
+		{name: "undetermined, sample", files: [][]string{{undetermined}, {"Sample"}}},
+		{name: "sample, undetermined", files: [][]string{{"Sample"}, {undetermined}}},
+		{name: "only samples", files: [][]string{{"Sample"}, {noSpace, "Sample"}}, reject: true},
+		{name: "executable", files: [][]string{{noSpace}, {"Sample"}, {executable}}, reject: true},
+		{name: "archive", files: [][]string{{noSpace}, {archive}}, reject: true},
+		{name: "season pack partly imported", files: [][]string{{"Sample"}}, imported: true},
+		{name: "executable, partly imported", files: [][]string{{"Sample"}, {executable}}, imported: true, reject: true},
+		{name: "history unavailable", files: [][]string{{"Sample"}}, noHist: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entries := []map[string]any{{"title": "One or more files expected in this release were not imported or missing", "messages": []string{}}}
+			for _, m := range tt.files {
+				entries = append(entries, map[string]any{"messages": m})
+			}
+			items := []map[string]any{{"id": 1, "title": "Download", "downloadId": "AAA", "protocol": "torrent",
+				"trackedDownloadState": "importBlocked", "statusMessages": entries}}
+			checkSampleCase(t, items, func(f *fakeQueue) {
+				f.noHist = tt.noHist
+				if tt.imported {
+					f.imported = []string{"AAA"}
+				}
+			}, tt.reject)
+		})
+	}
+}
+
+// checkSampleCase sends one finished torrent's queue items through CheckDownloads, by Sonarr and by Radarr, and checks
+// that each rejects the download (without removing it) exactly when reject is set. setup, if not nil, adjusts each
+// app's fake queue first.
+func checkSampleCase(t *testing.T, items []map[string]any, setup func(*fakeQueue), reject bool) {
+	t.Helper()
+	_, qsrv := newFakeQbt(t, []Torrent{{Hash: "aaa", State: "stoppedUP", Progress: 1, Size: 1 << 30}}, nil)
+	fs, ssrv := newFakeQueue(t, items)
+	fr, rsrv := newFakeQueue(t, items)
+	a := newTestApp(t)
+	a.Config.SweepMaxRemove = 5
+	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
+	a.Sonarr = NewSonarr(ssrv.URL, "k")
+	a.Radarr = NewArr(rsrv.URL, "k")
+	if setup != nil {
+		setup(fs)
+		setup(fr)
+	}
+	a.CheckDownloads()
+	want := ""
+	if reject {
+		want = "1"
+	}
+	for name, f := range map[string]*fakeQueue{"Sonarr": fs, "Radarr": fr} {
+		if strings.Join(f.rejected, ",") != want || len(f.removed) != 0 {
+			t.Errorf("%s: rejected %v removed %v, want rejected %q and none removed", name, f.rejected, f.removed, want)
+		}
 	}
 }
 

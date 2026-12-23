@@ -115,7 +115,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    (`stoppedDL`, `pausedDL`) without data for `STOPPED_TIMEOUT`. A torrent tagged `keep` in qBittorrent is never
    rejected as stalled or stopped. At most `SWEEP_MAX_REMOVE` per run.
    A download the app can't check for being a sample ("Unable to determine if file is a sample") stays in its queue:
-   the file may be fine.
+   the file may be fine. So does one with a sample next to a video that wasn't imported for another reason (a full
+   disk, say), and a season pack of which some episodes were imported: samples get a download rejected only when the
+   app reports every file it didn't import as a sample and imported none.
    A download that reports nothing importable but whose video is already gone from the downloads folder was moved by
    an import that failed halfway (e.g. Sonarr's `database is locked` on a busy disk): it is not blocklisted; the series
    or movie is rescanned so the app picks up the file, and the queue entry is dropped without searching again.

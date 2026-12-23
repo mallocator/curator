@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,30 +43,54 @@ type queueItem struct {
 	} `json:"statusMessages"`
 }
 
-// unusableReasons are Sonarr/Radarr import warnings that mean the download will never import.
-var unusableReasons = []string{"executable file", "archive file", "no files found are eligible", "sample"}
+// unusableReasons are Sonarr/Radarr import warnings that mean the download will never import, whichever file has them.
+var unusableReasons = []string{"executable file", "archive file", "no files found are eligible"}
 
 // undeterminedSample is their warning when they can't read the running time: the file may be fine, so it stays queued.
 const undeterminedSample = "unable to determine if file is a sample"
 
+// unusable returns the warning that means the download will never import, or "".
 func (q queueItem) unusable() string {
-	if q.TrackedState != "importPending" && q.TrackedState != "importBlocked" && q.TrackedState != "importFailed" {
+	if !q.importStuck() {
 		return ""
 	}
 	for _, sm := range q.StatusMessages {
 		for _, m := range sm.Messages {
 			lower := strings.ToLower(m)
-			if strings.Contains(lower, undeterminedSample) {
-				continue
-			}
-			for _, r := range unusableReasons {
-				if strings.Contains(lower, r) {
-					return m
-				}
+			if slices.ContainsFunc(unusableReasons, func(r string) bool { return strings.Contains(lower, r) }) {
+				return m
 			}
 		}
 	}
 	return ""
+}
+
+// onlySamples returns the "Sample" warning if every file the app didn't import has one, else "". The apps report one
+// entry per such file, after a first entry without messages; files they did import have none (partlyImported).
+func (q queueItem) onlySamples() string {
+	if !q.importStuck() {
+		return ""
+	}
+	reason := ""
+	for _, sm := range q.StatusMessages {
+		if len(sm.Messages) == 0 {
+			continue
+		}
+		i := slices.IndexFunc(sm.Messages, func(m string) bool {
+			lower := strings.ToLower(m)
+			return strings.Contains(lower, "sample") && !strings.Contains(lower, undeterminedSample)
+		})
+		if i < 0 {
+			return ""
+		}
+		reason = sm.Messages[i]
+	}
+	return reason
+}
+
+// importStuck reports a finished download the app hasn't imported.
+func (q queueItem) importStuck() bool {
+	return q.TrackedState == "importPending" || q.TrackedState == "importBlocked" || q.TrackedState == "importFailed"
 }
 
 // junkExts are the files of fakes: a folder holding one of these isn't an emptied download.
@@ -160,6 +185,13 @@ func (a *Arr) Remove(id int) error {
 	return a.do("DELETE", fmt.Sprintf("/api/v3/queue/%d?removeFromClient=true&blocklist=false&skipRedownload=true", id), nil, nil)
 }
 
+// partlyImported reports whether the app imported any file of a download (event type 3 in both apps), such as the
+// other episodes of a season pack.
+func (a *Arr) partlyImported(downloadID string) (bool, error) {
+	hist, err := a.history("history?pageSize=1&eventType=3&downloadId=" + url.QueryEscape(downloadID))
+	return len(hist) > 0, err
+}
+
 // Rescan has the app scan the item's series (Sonarr) or movie (Radarr) folder for files it doesn't know yet.
 func (a *Arr) Rescan(q queueItem) error {
 	switch {
@@ -177,6 +209,7 @@ type downloadKind int
 const (
 	downloadSkip           downloadKind = iota
 	downloadRejectUnusable              // a fake or nothing importable: reject, blocklist, search again
+	downloadRejectSamples               // only samples: as unusable, unless the app imported other files of it
 	downloadRejectStalled               // no data for its timeout: reject, blocklist, search again
 	downloadRescanMoved                 // an import that failed halfway: rescan, remove without blocklisting
 )
@@ -199,6 +232,9 @@ func decideDownload(q queueItem, t Torrent, known bool, now time.Time, c Config)
 			return downloadAction{downloadRescanMoved, reason}
 		}
 		return downloadAction{downloadRejectUnusable, reason}
+	}
+	if reason := q.onlySamples(); reason != "" {
+		return downloadAction{downloadRejectSamples, reason}
 	}
 	if timeout := stallTimeout(t, c); stalled(t, now, timeout) {
 		return downloadAction{downloadRejectStalled, fmt.Sprintf("stalled (%s) for over %s", t.State, timeout)}
@@ -251,6 +287,14 @@ func (a *App) CheckDownloads() {
 			if err := a.deletable(t.SavePath); err != nil {
 				log.Printf("Downloads (%s): refusing to reject %s: %v", app.name, q.Title, err)
 				continue
+			}
+			if act.kind == downloadRejectSamples {
+				if imported, err := app.arr.partlyImported(q.DownloadID); err != nil {
+					log.Printf("Downloads (%s): keeping %s, its import history can't be read: %v", app.name, q.Title, err)
+					continue
+				} else if imported {
+					continue
+				}
 			}
 			if removed >= a.Config.SweepMaxRemove {
 				log.Printf("Downloads: limit of %d removals reached, the rest waits for the next run", a.Config.SweepMaxRemove)
