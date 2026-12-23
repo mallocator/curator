@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -14,8 +17,9 @@ import (
 // own times (added_on, last_activity) also run while a torrent waits in its queue, is stopped, or nothing is connected
 // at all, so after an outage every unfinished torrent would look stalled at once.
 // Only the time between two successful checks in a row counts, when both found the torrent downloading (or both
-// stopped) and qBittorrent connected. Everything else pauses the clock. New data, or changing between downloading and
-// stopped, starts it again. The totals are saved (STALL_STATE_FILE), so frequent restarts don't keep dead downloads.
+// stopped), qBittorrent connected and the internet reachable. Everything else pauses the clock. New data, or changing
+// between downloading and stopped, starts it again. The totals are saved (STALL_STATE_FILE), so frequent restarts don't
+// keep dead downloads.
 
 // stallRecord is what curator has seen of one unfinished torrent.
 type stallRecord struct {
@@ -27,7 +31,7 @@ type stallRecord struct {
 type stallClock struct {
 	path    string
 	records map[string]stallRecord // by lower-case hash
-	checked time.Time              // the last check, if it could see the torrents and qBittorrent was connected; else zero
+	checked time.Time              // the last check, if it could see the torrents and they could download; else zero
 }
 
 func loadStallClock(path string) *stallClock {
@@ -104,13 +108,34 @@ func (c *stallClock) observe(torrents []Torrent, now time.Time) {
 	c.save()
 }
 
+// internetUp reports whether one of hosts answers a TLS handshake; without hosts it isn't checked. curator has to look
+// itself: with only the line behind the router cut, qBittorrent 5.3.1 kept its connection_status and dht_nodes, and
+// still listed peers for a torrent without data (tried 2026-12-23). An accepted TCP connection isn't enough: Docker
+// Desktop accepts one for every address. Any certificate will do, as nothing is sent.
+func internetUp(hosts []string) bool {
+	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}}
+	for _, host := range hosts {
+		conn, err := dialer.DialContext(context.Background(), "tcp", host)
+		if err == nil {
+			conn.Close()
+			return true
+		}
+		var badCert *tls.CertificateVerificationError
+		if errors.As(err, &badCert) {
+			return true
+		}
+	}
+	return len(hosts) == 0
+}
+
 func (a *App) stallClock() *stallClock {
 	a.stallsOnce.Do(func() { a.stalls = loadStallClock(a.Config.StallStateFile) })
 	return a.stalls
 }
 
 // idleTimes updates the stall clock and returns how long each unfinished torrent (by lower-case hash) has gone without
-// data. Empty while qBittorrent isn't connected: nothing is stalled then, and a new search would find nothing either.
+// data. Empty while qBittorrent isn't connected or the internet is down: nothing is stalled then, and a new search would
+// find nothing either.
 func (a *App) idleTimes(torrents []Torrent) map[string]time.Duration {
 	clock := a.stallClock()
 	connected, err := a.Qbt.Connected()
@@ -118,6 +143,11 @@ func (a *App) idleTimes(torrents []Torrent) map[string]time.Duration {
 		log.Printf("Downloads: not checking for stalled downloads: %v", err)
 	}
 	if err != nil || !connected {
+		clock.pause()
+		return nil
+	}
+	if !internetUp(a.Config.InternetCheck) {
+		log.Printf("Downloads: not checking for stalled downloads: no internet (none of %s answers)", strings.Join(a.Config.InternetCheck, ", "))
 		clock.pause()
 		return nil
 	}

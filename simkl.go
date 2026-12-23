@@ -25,6 +25,8 @@ import (
 // Downloading from Simkl lists is done by Sonarr/Radarr's own Simkl import lists.
 // Auth: Simkl OAuth2 token file (device login once), renewed with its refresh token before it expires.
 
+const simklServer = "api.simkl.com:443" // simklAPI's host:port, the default INTERNET_CHECK
+
 var (
 	simklAPI   = "https://api.simkl.com"
 	hideMovies = map[string]bool{"dropped": true}

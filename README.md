@@ -153,10 +153,12 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    rejected as stalled or stopped. At most `SWEEP_MAX_REMOVE` per run.
    Only time curator saw counts towards the two timeouts: the time between two checks in a row that both found the
    torrent downloading (for `STALL_TIMEOUT`) or both found it stopped (for `STOPPED_TIMEOUT`). Time in qBittorrent's
-   queue, time while curator was off, and time while qBittorrent didn't answer or was `disconnected` (no network
-   interface or VPN) doesn't count, but doesn't clear the count either. New data starts it again, and so does stopping
-   or resuming the torrent. An internet outage that leaves qBittorrent's network interface up does count: qBittorrent
-   doesn't report it.
+   queue, time while curator was off, time while qBittorrent didn't answer or was `disconnected` (no network interface
+   or VPN), and time while the internet was down doesn't count, but doesn't clear the count either. New data starts it
+   again, and so does stopping or resuming the torrent. qBittorrent doesn't report an internet outage behind the router,
+   so curator itself opens a TLS connection to the `INTERNET_CHECK` hosts at each check (nothing is requested); the
+   internet is up when one of them answers. By default that is Simkl's server, and only with the Simkl sync on: without
+   it, set `INTERNET_CHECK`, or time in such an outage counts. It uses curator's own connection, not qBittorrent's VPN.
    A download the app can't check for being a sample ("Unable to determine if file is a sample") stays in its queue:
    the file may be fine. So does one with a sample next to a video that wasn't imported for another reason (a full
    disk, say), and a season pack of which some episodes were imported: samples get a download rejected only when the
@@ -243,8 +245,8 @@ old file when they import a better one, so curator never searches, grabs or mark
 
 ## Configuration
 
-curator doesn't start when a number, duration or yes/no setting, or an entry of `USER_FOLDERS` or `WATCHERS`, can't be
-read or is out of range: it logs the setting, the value or entry and what works, and exits. With a Docker restart
+curator doesn't start when a number, duration or yes/no setting, or an entry of `USER_FOLDERS`, `WATCHERS` or
+`INTERNET_CHECK`, can't be read or is out of range: it logs the setting, the value or entry and what works, and exits. With a Docker restart
 policy the container then restarts in a loop until the value is fixed. An unset or empty setting uses its default.
 Accepted values:
 
@@ -260,6 +262,8 @@ Accepted values:
   space, stops the start; stray commas next to a folder don't. `/` stops it too: it would allow deletions everywhere.
 - **`PROTECTED_DIRS`**: absolute paths separated by commas; `/` protects everything. A value that names no folder, or
   an entry that isn't an absolute path, stops the start; stray commas next to a folder don't.
+- **`INTERNET_CHECK`**: `host:port` entries separated by commas, or `0` for no check. An entry without a host or a
+  port stops the start.
 
 Numbers in brackets in the service rows are the steps above. Sonarr, Radarr, qBittorrent, Plex and Jellyfin, once
 configured, also feed their `/metrics` gauges.
@@ -302,6 +306,7 @@ configured, also feed their `/metrics` gauges.
 | `STALL_TIMEOUT` | `12h` | Sonarr/Radarr torrents that could download but got no data this long are rejected; `0` disables |
 | `STOPPED_TIMEOUT` | `24h` | The same for Sonarr/Radarr torrents stopped before they finished; `0` disables |
 | `STALL_STATE_FILE` | `/data/stalls.json` | How long each unfinished torrent has gone without data |
+| `INTERNET_CHECK` | `api.simkl.com:443` with the Simkl sync on, else none | TLS (HTTPS) servers, as a `host:port` list, to tell an internet outage from stalled downloads. While none answers, nothing is rejected as stalled or stopped. Without a server (`0`, or no Simkl sync) time in such an outage counts as stalled |
 | `UPGRADE_INTERVAL` | `10m` | Upgrade search and import checks; `0` disables |
 | `UPGRADE_WINDOW` | `336h` | New episodes/movies are looked after for 14 days |
 | `UPGRADE_LATE_INTERVAL` | `168h` | After that, unwatched files below the profile's cutoff are searched this often; `0` disables |

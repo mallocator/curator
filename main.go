@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -93,6 +94,7 @@ type Config struct {
 	StallTimeout   time.Duration // Sonarr/Radarr torrents without data for this long are rejected; 0 disables
 	StoppedTimeout time.Duration // the same for ones stopped before they finished; 0 disables
 	StallStateFile string        // how long each torrent has gone without data (stalls.go)
+	InternetCheck  []string      // TLS host:port, one of which answers while the internet works; empty: not checked (stalls.go)
 	StatsInterval  time.Duration // refresh of the /metrics gauges (metrics.go); 0 disables
 
 	WatchedPoll     time.Duration // poll the servers' watched marks (watched_poll.go); 0 disables
@@ -192,7 +194,7 @@ func main() {
 	if (app.Sonarr != nil || app.Radarr != nil) && config.UpgradeInterval > 0 {
 		go loop(config.UpgradeInterval, func() { app.CheckImports(); app.UpgradeSearch() })
 	}
-	if app.Simkl != nil && config.SimklInterval > 0 {
+	if config.syncsSimkl() {
 		go loopRetry(config.SimklInterval, 10*time.Minute, app.SimklSync)
 	}
 
@@ -310,6 +312,7 @@ func loadConfig() (Config, error) {
 		StallTimeout:   env.getDuration("STALL_TIMEOUT", 12*time.Hour),
 		StoppedTimeout: env.getDuration("STOPPED_TIMEOUT", 24*time.Hour),
 		StallStateFile: getEnv("STALL_STATE_FILE", "/data/stalls.json"),
+		InternetCheck:  env.getHosts("INTERNET_CHECK"),
 		StatsInterval:  env.getDuration("STATS_INTERVAL", 2*time.Minute),
 
 		WatchedPoll:     env.getDuration("WATCHED_POLL_INTERVAL", 10*time.Minute),
@@ -337,7 +340,16 @@ func loadConfig() (Config, error) {
 		env.require("JELLYFIN_URL", c.JellyfinURL, "JELLYFIN_ARCHIVE_USERS")
 		env.require("JELLYFIN_API_KEY", c.JellyfinAPIKey, "JELLYFIN_ARCHIVE_USERS")
 	}
+	// Only a server curator contacts anyway is checked by default, never a new one (owner 2026-12-24, CUR-87).
+	if getEnv("INTERNET_CHECK", "") == "" && c.syncsSimkl() {
+		c.InternetCheck = []string{simklServer}
+	}
 	return c, errors.Join(env.errs...)
+}
+
+// syncsSimkl reports whether the Simkl sync is set up and on.
+func (c Config) syncsSimkl() bool {
+	return c.SimklClientID != "" && c.SeerrURL != "" && c.SeerrAPIKey != "" && c.SimklInterval > 0
 }
 
 // folderValues returns the distinct USER_FOLDERS base folders, sorted: the SEARCH_DIRS default.
@@ -420,6 +432,11 @@ func (s *settings) require(key, value, neededBy string) {
 	}
 }
 
+// getHosts reads a comma-separated list of host:port; 0 means none.
+func (s *settings) getHosts(key string) []string {
+	return readSetting(s, key, nil, parseHosts, "host:port, separated by commas, or 0")
+}
+
 func readSetting[T any](s *settings, key string, defaultValue T, parse func(string) (T, error), want string) T {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -452,6 +469,22 @@ func parseBool(s string) (bool, error) {
 		return false, nil
 	}
 	return false, strconv.ErrSyntax
+}
+
+func parseHosts(s string) ([]string, error) {
+	if s == "0" {
+		return nil, nil
+	}
+	hosts := splitList(s)
+	if len(hosts) == 0 {
+		return nil, strconv.ErrSyntax
+	}
+	for _, h := range hosts {
+		if host, port, err := net.SplitHostPort(h); err != nil || host == "" || port == "" {
+			return nil, strconv.ErrSyntax
+		}
+	}
+	return hosts, nil
 }
 
 func splitList(s string) []string {

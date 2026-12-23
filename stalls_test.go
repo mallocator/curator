@@ -1,6 +1,9 @@
 package main
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,9 +43,32 @@ func newStallRig(t *testing.T, state string) *stallRig {
 	r.a.Config.StallTimeout, r.a.Config.StoppedTimeout = 12*time.Hour, 24*time.Hour
 	r.a.Config.SweepMaxRemove = 5
 	r.a.Config.StallStateFile = filepath.Join(t.TempDir(), "stalls.json")
+	web := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(web.Close)
+	r.a.Config.InternetCheck = []string{"127.0.0.1:1", web.Listener.Addr().String()} // one answer is enough
 	r.a.Qbt = newTestQbt(t, qsrv.URL, "", "")
 	r.a.Sonarr = NewSonarr(ssrv.URL, "k")
 	return r
+}
+
+// silentProxy accepts connections and drops them without an answer, as Docker Desktop does for unreachable hosts.
+func silentProxy(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	return l.Addr().String()
 }
 
 // restart starts curator anew with the same settings and files.
@@ -90,6 +116,12 @@ func TestStallClockStartsWhenTorrentCanDownload(t *testing.T) {
 				r.a.Qbt = newTestQbt(r.t, "http://127.0.0.1:1", "", "")
 				r.run(20)
 				r.a.Qbt = up
+			},
+			"internet down, qBittorrent still connected": func(r *stallRig) {
+				up := r.a.Config.InternetCheck
+				r.a.Config.InternetCheck = []string{"127.0.0.1:1", silentProxy(r.t)}
+				r.run(20)
+				r.a.Config.InternetCheck = up
 			},
 			"qBittorrent disconnected": func(r *stallRig) { r.connection("disconnected"); r.run(20); r.connection("connected") },
 		}
@@ -161,5 +193,49 @@ func TestUnknownConnectionStillRejectsFakes(t *testing.T) {
 	r.run(1)
 	if got := strings.Join(r.queue.rejected, ","); got != "1" {
 		t.Errorf("rejected %q, want the fake", got)
+	}
+}
+
+// Without a host to check, the internet counts as up: a curator without access to it can still reject dead downloads.
+func TestStallClockWithoutInternetCheck(t *testing.T) {
+	r := newStallRig(t, "stalledDL")
+	r.a.Config.InternetCheck = nil
+	r.run(14)
+	r.want(true, "after more than the timeout")
+}
+
+// By default only Simkl is contacted, and only where the Simkl sync runs.
+func TestInternetCheckSetting(t *testing.T) {
+	simkl := map[string]string{"SIMKL_CLIENT_ID": "cid", "SEERR_URL": "http://seerr", "SEERR_API_KEY": "k", "SIMKL_INTERVAL": ""}
+	tests := []struct{ name, value, change, to, want string }{
+		{name: "Simkl sync on", want: "api.simkl.com:443"},
+		{name: "no Simkl client", change: "SIMKL_CLIENT_ID"},
+		{name: "no Seerr", change: "SEERR_URL"},
+		{name: "no Seerr key", change: "SEERR_API_KEY"},
+		{name: "Simkl sync off", change: "SIMKL_INTERVAL", to: "0"},
+		{name: "check off", value: "0"},
+		{name: "own servers", value: "192.0.2.1:443, example.org:8443", want: "192.0.2.1:443,example.org:8443"},
+		{name: "own server without Simkl", value: "192.0.2.1:443", change: "SIMKL_CLIENT_ID", want: "192.0.2.1:443"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range simkl {
+				t.Setenv(k, v)
+			}
+			if tc.change != "" {
+				t.Setenv(tc.change, tc.to)
+			}
+			t.Setenv("INTERNET_CHECK", tc.value)
+			c, err := loadConfig()
+			if got := strings.Join(c.InternetCheck, ","); err != nil || got != tc.want {
+				t.Errorf("%q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+	for _, bad := range []string{"1.1.1.1", ",", ":443", "example.org:"} {
+		t.Setenv("INTERNET_CHECK", bad)
+		if _, err := loadConfig(); err == nil {
+			t.Errorf("INTERNET_CHECK=%q was accepted", bad)
+		}
 	}
 }
