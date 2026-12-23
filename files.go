@@ -139,6 +139,9 @@ func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, u
 			if !slices.Contains(videoExts, strings.ToLower(filepath.Ext(path))) {
 				return nil
 			}
+			if slices.Contains(found, path) {
+				return nil // dirs can lie inside each other
+			}
 			name, s, e, ok := parseRelease(d.Name())
 			if !ok || s != it.Season || e != it.Episode {
 				return nil

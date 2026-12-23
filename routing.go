@@ -43,14 +43,21 @@ func (a *App) userBase(labels []string) (user, base string) {
 	return "", ""
 }
 
-// folderUser returns the USER_FOLDERS key whose <base>/<subdir> contains path.
+// folderUser returns the USER_FOLDERS key of the innermost folder that contains path, or "" if path isn't below that
+// folder's <subdir>. Of two users with the same folder the first key in alphabetical order counts.
 func (a *App) folderUser(path, subdir string) string {
+	path = filepath.Clean(path)
+	var user, base string
 	for u, b := range a.Config.UserFolders {
-		if strings.HasPrefix(filepath.Clean(path), filepath.Join(b, subdir)+"/") {
-			return u
+		b = filepath.Clean(b)
+		if strings.HasPrefix(path, b+"/") && (len(b) > len(base) || b == base && u < user) {
+			user, base = u, b
 		}
 	}
-	return ""
+	if user == "" || !strings.HasPrefix(path, filepath.Join(base, subdir)+"/") {
+		return ""
+	}
+	return user
 }
 
 var routeMu sync.Mutex

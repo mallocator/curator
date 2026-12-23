@@ -130,6 +130,64 @@ func TestFilesOutsideUserFoldersFollowTheOldRule(t *testing.T) {
 	}
 }
 
+func TestNestedUserFoldersBelongToTheInnermostUser(t *testing.T) {
+	for _, tc := range []struct{ name, dir, owner, other string }{
+		{"alice's folder", "alice/tv", "Alice", "mallox"},
+		{"rest of mallox's folder", "tv", "mallox", "Alice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 50 { // the order of USER_FOLDERS is random
+				a := newTestApp(t)
+				base := t.TempDir()
+				f := filepath.Join(base, tc.dir, "MobLand.S02E03.1080p.WEB.h264-GRP.mkv")
+				if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				a.Config.UserFolders = map[string]string{"1-mallox": base, "2-alice": filepath.Join(base, "alice")}
+				a.Config.SearchDirs = folderValues(a.Config.UserFolders)
+				a.Config.DeleteShows = []string{"MobLand"}
+				a.Config.Watchers = houseWatchers
+				watchBy(a, tc.other, "MobLand", 2, 3, 30*time.Hour)
+				a.ProcessDue()
+				if _, err := os.Stat(f); err != nil {
+					t.Fatalf("%s's viewing must not delete %s's file", tc.other, tc.owner)
+				}
+				watchBy(a, tc.owner, "MobLand", 2, 3, 25*time.Hour)
+				a.ProcessDue()
+				if _, err := os.Stat(f); !os.IsNotExist(err) {
+					t.Fatalf("%s watched it: the file should be gone", tc.owner)
+				}
+				if items := a.Queue.Items(); len(items) != 0 {
+					t.Fatalf("a deleted file leaves the queue: %+v", items)
+				}
+			}
+		})
+	}
+}
+
+func TestFolderUserWithNestedFolders(t *testing.T) {
+	a := newTestApp(t)
+	a.Config.UserFolders = map[string]string{
+		"1-mallox": "/downloads", "2-alice": "/downloads/movies/alice", "3-bob": "/shared", "4-eve": "/shared",
+	}
+	for _, tc := range []struct{ path, subdir, want string }{
+		{"/downloads/movies/X/x.mkv", "movies", "1-mallox"},
+		{"/downloads/movies/alice/movies/X/x.mkv", "movies", "2-alice"},
+		{"/downloads/movies/alice/X/x.mkv", "movies", ""}, // alice's, but not in her movies folder
+		{"/downloads/movies/alice2/x.mkv", "", "1-mallox"},
+		{"/shared/tv/x.mkv", "", "3-bob"}, // same folder twice: first key by name
+	} {
+		for range 50 {
+			if got := a.folderUser(tc.path, tc.subdir); got != tc.want {
+				t.Fatalf("folderUser(%q, %q) = %q, want %q", tc.path, tc.subdir, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestByNameFilesNeedTheOwner(t *testing.T) {
 	a := newTestApp(t)
 	base := t.TempDir()

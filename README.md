@@ -72,6 +72,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - those in the archive folders or `PROTECTED_DIRS` are never moved, whatever their tag;
    - shows and movies without a user tag that sit in a user's folder (added or imported directly) get that user's
      tag, so everything ends up tagged by owner.
+   - one user's folder may lie inside another's (`1-mallox=/downloads,2-alice=/downloads/alice`): the innermost folder
+     that contains a file decides whose it is, for deleting after watching too. If two users have the same folder, the
+     first key in alphabetical order owns its files.
    Runs on Sonarr/Radarr "Connect" webhooks (`POST /sonarr`, `/radarr`, e.g. On Series/Movie Add) and every
    `CHECK_INTERVAL`. Items without a mapped user's tag outside the user folders are never touched.
 5. **Simkl sync** (every `SIMKL_INTERVAL`): keeps Seerr and Radarr in line with the owner's Simkl lists.
