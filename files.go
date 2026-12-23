@@ -166,6 +166,46 @@ func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, u
 	return files, unclear
 }
 
+var (
+	sampleFolder = regexp.MustCompile(`(?i)^samples?$`)
+	// sampleName matches a file name with the word "sample" after the episode number; before it, it is the show's.
+	sampleName = regexp.MustCompile(`(?i)(?:s\d{1,2}[\W_]*e\d{1,3}|\d{1,2}x\d{2,3}).*[\W_]samples?(?:[\W_]|$)`)
+)
+
+// splitSamples separates an episode's videos from their samples. A video in a "Sample" folder is one, unless the show
+// is called that. "sample" in the file name can be from the episode's title, so there it takes another video of the
+// episode that is at least as large.
+func splitSamples(it PendingItem, found []string) (episodes, samples []string) {
+	size := func(path string) int64 {
+		if st, err := os.Stat(path); err == nil {
+			return st.Size()
+		}
+		return 0
+	}
+	largest := int64(-1)
+	var named []string
+	for _, f := range found {
+		folder := filepath.Base(filepath.Dir(f))
+		switch {
+		case sampleFolder.MatchString(folder) && titleLetters(folder) != normalizeTitle(it.Series):
+			samples = append(samples, f)
+		case sampleName.MatchString(filepath.Base(f)):
+			named = append(named, f)
+		default:
+			episodes = append(episodes, f)
+			largest = max(largest, size(f))
+		}
+	}
+	for _, f := range named {
+		if size(f) <= largest {
+			samples = append(samples, f)
+		} else {
+			episodes = append(episodes, f)
+		}
+	}
+	return episodes, samples
+}
+
 // applyByName handles a show listed in ARCHIVE_SHOWS or DELETE_SHOWS. Returns handled=false if it isn't listed, or if
 // the listed names don't tell whether it is.
 func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err error) {
@@ -204,7 +244,8 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 }
 
 // applyToFiles deletes, or moves to archiveDst(file) with its subtitles, the episode's videos found by release name in SEARCH_DIRS.
-// While one of them is playing, or may be, all wait for a later check.
+// While one of them is playing, or may be, all wait for a later check. Samples are never archived; they are deleted with
+// the last of the episode's videos, and without one a sample stays when archiving.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
 	if len(files) > 0 {
@@ -219,7 +260,16 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 		log.Printf("%s: no file found in %s (already moved or deleted?)", it, strings.Join(a.Config.SearchDirs, ", "))
 		return nil
 	}
-	for _, f := range files {
+	var samples []string
+	if action == "archive" {
+		files, samples = splitSamples(it, files)
+		if len(files) == 0 {
+			for _, f := range samples {
+				log.Printf("%s: keeping %s: it's a sample, and the episode isn't there", it, f)
+			}
+		}
+	}
+	for i, f := range files {
 		if err := a.deletable(f); err != nil {
 			log.Printf("%s: refusing to %s: %v", it, action, err)
 			continue
@@ -235,11 +285,18 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 		}
 		if action == "archive" {
 			dst := archiveDst(f)
+			var extra []string
+			if i == len(files)-1 {
+				extra = samples
+			}
 			if a.Config.DryRun {
 				log.Printf("[dry run] %s: would move %s to %s", it, f, dst)
+				for _, s := range extra {
+					log.Printf("[dry run] %s: would delete the sample %s", it, s)
+				}
 				continue
 			}
-			if err := a.moveToArchive(it, f, dst); err != nil {
+			if err := a.moveToArchive(it, f, dst, extra); err != nil {
 				return err
 			}
 		} else {
@@ -262,9 +319,9 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 	return nil
 }
 
-// moveToArchive copies the video f to dst and its subtitles next to it, then removes them from the downloads. The video
-// goes last: while it is there, the next check finds it and finishes a removal that failed.
-func (a *App) moveToArchive(it PendingItem, f, dst string) error {
+// moveToArchive copies the video f to dst and its subtitles next to it, then removes them and the samples from the
+// downloads. The video goes last: while it is there, the next check finds it and finishes a removal that failed.
+func (a *App) moveToArchive(it PendingItem, f, dst string, samples []string) error {
 	files, err := archiveEpisode(f, dst, 0)
 	if err != nil {
 		return fmt.Errorf("archiving to %s: %w", dst, err)
@@ -273,7 +330,7 @@ func (a *App) moveToArchive(it PendingItem, f, dst string) error {
 		return err
 	}
 	slices.Reverse(files)
-	for _, src := range files {
+	for _, src := range slices.Concat(samples, files) {
 		if err := a.deletable(src); err != nil {
 			log.Printf("%s: archived, but refusing to delete: %v", it, err)
 			continue
@@ -287,7 +344,7 @@ func (a *App) moveToArchive(it PendingItem, f, dst string) error {
 		}
 		metrics.Add("curator_freed_bytes_total", float64(st.Size()))
 	}
-	log.Printf("%s: moved %s to %s (%d file(s))", it, f, dst, len(files))
+	log.Printf("%s: moved %s to %s (%d file(s)), deleted %d sample(s)", it, f, dst, len(files), len(samples))
 	metrics.Inc("curator_actions_total", "action", "file_archived")
 	return nil
 }

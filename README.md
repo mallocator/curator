@@ -43,6 +43,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      needs the year: `One Piece (2023)`; without it, it is ignored and Sonarr's tag, if any, applies. When it
      stays unclear which show was watched, the file is kept and the log says `can't tell which show this is` (Sonarr),
      `not using it` (name rules) or `may be of another show` (files).
+   - **Samples** among files found by name are never archived. A sample is a video in a `Sample` folder, or one with
+     `sample` after the episode number in its name when another video of the episode is at least as large. It is
+     deleted from the downloads with the episode, archived or deleted, so the torrent sweep (step 6) can remove the
+     torrent. An episode with "sample" in its title is archived as usual. When archiving finds only a video in a
+     `Sample` folder, the file stays, the log says so and the episode leaves the queue.
    - Anything else is left alone.
    - **An episode that is playing** when it comes due waits until playback ends, like a movie (below), also while Plex
      or Jellyfin, if configured, doesn't answer that check. One that starts playing during the copy to the archive is

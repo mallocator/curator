@@ -1,8 +1,10 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -271,5 +273,128 @@ func TestReleaseShowName(t *testing.T) {
 		if year, ok := releaseYear(tc.release, tc.want); year != tc.year || ok != tc.ok {
 			t.Errorf("releaseYear(%q, %q) = %d %v", tc.release, tc.want, year, ok)
 		}
+	}
+}
+
+// A sample is not the episode: it never reaches the archive, and leaves the downloads with the episode, because the
+// torrent sweep keeps a torrent while one of its videos is left.
+func TestSamplesByName(t *testing.T) {
+	const (
+		episode = "the whole episode"
+		futu    = "Futurama.S14E10.1080p.WEB.h264-GRP"
+		kitchen = "Hells.Kitchen.US.S25E01.1080p-GRP"
+	)
+	for _, tc := range []struct {
+		name     string
+		show     string // default Futurama S14E10, listed in ARCHIVE_SHOWS
+		files    map[string]string
+		archived []string // base names
+		left     []string // in the downloads
+	}{
+		{name: "episode's name plus -sample",
+			files:    map[string]string{futu + "/" + futu + ".mkv": episode, futu + "/Sample/" + futu + "-sample.mkv": "s"},
+			archived: []string{futu + ".mkv"}},
+		{name: "same name as the episode",
+			files:    map[string]string{futu + "/" + futu + ".mkv": episode, futu + "/Sample/" + futu + ".mkv": "s"},
+			archived: []string{futu + ".mkv"}},
+		{name: "next to the episode, another name",
+			files:    map[string]string{"x/" + futu + ".mkv": episode, "x/futurama.s14e10.sample.mkv": "s"},
+			archived: []string{futu + ".mkv"}},
+		{name: "two copies of the episode",
+			files:    map[string]string{"a/" + futu + ".mkv": episode, "b/Futurama.S14E10.720p.mkv": episode, "b/samples/" + futu + ".mkv": "s"},
+			archived: []string{futu + ".mkv", "Futurama.S14E10.720p.mkv"}},
+		{name: "only the sample folder's video",
+			files: map[string]string{futu + "/Sample/" + futu + ".mkv": "s"},
+			left:  []string{futu + "/Sample/" + futu + ".mkv"}},
+		{name: "sample in the episode's title",
+			files:    map[string]string{"Futurama.S14E10.The.Sample.1080p.mkv": episode},
+			archived: []string{"Futurama.S14E10.The.Sample.1080p.mkv"}},
+		{name: "sample in the episode's title, next to a smaller video",
+			files:    map[string]string{"Futurama.S14E10.The.Sample.1080p.mkv": episode, "Futurama.S14E10.Trailer.mkv": "t"},
+			archived: []string{"Futurama.S14E10.The.Sample.1080p.mkv", "Futurama.S14E10.Trailer.mkv"}},
+		{name: "show called Sample", show: "Sample",
+			files:    map[string]string{"Sample/Sample.S14E10.mkv": episode, "Sample/Sample.S14E10-sample.mkv": "s"},
+			archived: []string{"Sample.S14E10.mkv"}},
+		{name: "deleted with the episode", show: "Hell's Kitchen (US)",
+			files: map[string]string{kitchen + "/" + kitchen + ".mkv": episode, kitchen + "/Sample/" + kitchen + "-sample.mkv": "s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dl := nameRuleApp(t)
+			a.Config.ArchiveDir = t.TempDir()
+			a.Config.ArchiveShows = append(a.Config.ArchiveShows, "Sample")
+			for name, content := range tc.files {
+				path := filepath.Join(dl, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			show, season, number := tc.show, 14, 10
+			if show == "" {
+				show = "Futurama"
+			} else if show != "Sample" {
+				season, number = 25, 1
+			}
+			watch(a, show, season, number, 25*time.Hour)
+			a.ProcessDue()
+			var archived []string
+			for _, f := range filesBelow(t, a.Config.ArchiveDir) {
+				archived = append(archived, filepath.Base(f))
+				if data, err := os.ReadFile(filepath.Join(a.Config.ArchiveDir, f)); err != nil || string(data) == "s" {
+					t.Errorf("archive has the sample as %s (%v)", f, err)
+				}
+			}
+			if !slices.Equal(archived, tc.archived) {
+				t.Errorf("archive has %v, want %v", archived, tc.archived)
+			}
+			if left := filesBelow(t, dl); !slices.Equal(left, tc.left) {
+				t.Errorf("downloads have %v, want %v", left, tc.left)
+			}
+			if items := a.Queue.Items(); len(items) != 0 {
+				t.Errorf("queue %+v", items)
+			}
+		})
+	}
+}
+
+// filesBelow returns the paths of the files below dir, relative to it and sorted.
+func filesBelow(t *testing.T, dir string) (files []string) {
+	t.Helper()
+	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// While the copy fails, the sample stays with its episode.
+func TestSampleStaysWhileArchivingFails(t *testing.T) {
+	a, dl := nameRuleApp(t)
+	for name, content := range map[string]string{"Futurama.S14E10.mkv": "episode", "Futurama.S14E10-sample.mkv": "s"} {
+		if err := os.WriteFile(filepath.Join(dl, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken := filepath.Join(a.Config.ArchiveDir, "Futurama", "Futurama.S14E10.mkv")
+	if err := os.MkdirAll(filepath.Dir(taken), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taken, []byte("another file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	watch(a, "Futurama", 14, 10, 25*time.Hour)
+	a.ProcessDue()
+	if left := filesBelow(t, dl); len(left) != 2 {
+		t.Errorf("downloads have %v, want both files", left)
+	}
+	if items := a.Queue.Items(); len(items) != 1 || items[0].Attempts != 1 {
+		t.Errorf("queue %+v, want one failed attempt", items)
 	}
 }
