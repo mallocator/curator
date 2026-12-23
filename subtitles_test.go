@@ -167,7 +167,7 @@ func TestDeleteAndDryRunLeaveSubtitles(t *testing.T) {
 	wantFiles(t, a.Config.ArchiveDir, map[string]string{})
 }
 
-func TestEpisodeFiles(t *testing.T) {
+func TestVideoFiles(t *testing.T) {
 	dir := t.TempDir()
 	all := map[string]string{}
 	for _, n := range []string{
@@ -183,7 +183,7 @@ func TestEpisodeFiles(t *testing.T) {
 		"Show - S01E01.mkv":          {"Show - S01E01.mkv", "Show - S01E01.en.srt", "Show - S01E01.pt-BR.forced.ASS", "Show - S01E01.srt"},
 		"Show - S01E01.Extended.mkv": {"Show - S01E01.Extended.mkv", "Show - S01E01.Extended.en.srt"},
 	} {
-		files, err := episodeFiles(filepath.Join(dir, video))
+		files, err := videoFiles(filepath.Join(dir, video))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,6 +194,20 @@ func TestEpisodeFiles(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: got %q, want %q", video, got, want)
 		}
+	}
+}
+
+func TestArchiveMovieLeavesOtherMoviesSubtitles(t *testing.T) {
+	a, gone := retryApp(t, 0)
+	writeFiles(t, a.Config.DeleteRoots[0], map[string]string{
+		"Heat (1995) (Bluray-1080p).srt": "plain", "Heat (1995) (Bluray-1080p).en.forced.srt": "forced",
+		"Heat (1995) (Bluray-1080p)s.mkv": "other", "Heat (1995) (Bluray-1080p)s.en.srt": "other",
+		"Heat (1995) (Bluray-1080p).Extended.mkv": "longer", "Heat (1995) (Bluray-1080p).Extended.en.srt": "longer",
+	})
+	a.ArchiveMovies()
+	wantArchive(t, a, "Heat (1995).en.forced.srt=forced", "Heat (1995).en.srt=sub", "Heat (1995).mkv=movie", "Heat (1995).srt=plain")
+	if !gone() {
+		t.Error("still in Radarr")
 	}
 }
 

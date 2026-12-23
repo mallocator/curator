@@ -241,7 +241,7 @@ func archiveEpisode(video, dst string, wantSize int64) ([]string, error) {
 	if wantSize > 0 && st.Size() != wantSize {
 		return nil, fmt.Errorf("source size %d, expected %d", st.Size(), wantSize)
 	}
-	files, err := episodeFiles(video)
+	files, err := videoFiles(video)
 	if err != nil {
 		return nil, err
 	}

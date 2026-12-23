@@ -255,32 +255,10 @@ func (a *App) mergePendingVersions() {
 	}
 }
 
-// movieFiles returns the movie file and the subtitles next to it that share its name.
-func movieFiles(path string) ([]string, error) {
-	files := []string{path}
-	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		n := e.Name()
-		if !e.IsDir() && n != filepath.Base(path) && strings.HasPrefix(n, stem) &&
-			slices.Contains(subtitleExts, strings.ToLower(filepath.Ext(n))) {
-			files = append(files, filepath.Join(filepath.Dir(path), n))
-		}
-	}
-	return files, nil
-}
-
-// episodeFiles returns the episode's video and its subtitles: the video's name, a dot, then anything but another
-// episode ("S01E01.en.srt", not "S01E010.en.srt" or "S01E01-E02.en.srt"). A show's folder holds many videos, so a
-// subtitle that fits another one's longer name ("S01E01.Extended.en.srt") is that one's.
-func episodeFiles(video string) ([]string, error) {
-	files, err := movieFiles(video)
-	if err != nil {
-		return nil, err
-	}
+// videoFiles returns a movie's or episode's video and its subtitles: the video's name, a dot, then anything but an
+// episode ("S01E01.en.srt", not "S01E010.en.srt" or "S01E01-E02.en.srt"). A folder can hold many videos, so a subtitle
+// that fits another one's longer name ("S01E01.Extended.en.srt") is that one's.
+func videoFiles(video string) ([]string, error) {
 	entries, err := os.ReadDir(filepath.Dir(video))
 	if err != nil {
 		return nil, err
@@ -294,16 +272,17 @@ func episodeFiles(video string) ([]string, error) {
 			longer = append(longer, other)
 		}
 	}
-	own := files[:1]
-	for _, f := range files[1:] {
-		name := filepath.Base(f)
+	files := []string{video}
+	for _, e := range entries {
+		name := e.Name()
 		rest, ok := strings.CutPrefix(name, prefix)
-		if ok && !releaseToken.MatchString("."+rest) &&
+		if ok && !e.IsDir() && slices.Contains(subtitleExts, strings.ToLower(filepath.Ext(name))) &&
+			!releaseToken.MatchString("."+rest) &&
 			!slices.ContainsFunc(longer, func(other string) bool { return strings.HasPrefix(name, other) }) {
-			own = append(own, f)
+			files = append(files, filepath.Join(filepath.Dir(video), name))
 		}
 	}
-	return own, nil
+	return files, nil
 }
 
 // ArchiveMovies moves the Radarr movies tagged for the archive. Runs every CHECK_INTERVAL.
@@ -371,7 +350,7 @@ func (a *App) ArchiveMovies() {
 			log.Printf("Archive: %s is playing, trying again later", name)
 			continue
 		}
-		files, err := movieFiles(m.MovieFile.Path)
+		files, err := videoFiles(m.MovieFile.Path)
 		if err != nil {
 			log.Printf("Archive: %s: %v", name, err)
 			continue

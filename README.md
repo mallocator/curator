@@ -126,7 +126,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    looks unmounted or if more than `SWEEP_MAX_REMOVE` torrents, and over half of them, look deleted at once.
 7. **Movies into the archive**: a Radarr movie tagged `MOVIE_ARCHIVE_TAG` (default `archive`), or marked as favourite
    (♥) in Jellyfin by one of `JELLYFIN_ARCHIVE_USERS`, is copied with its
-   subtitles into `MOVIE_ARCHIVE_DIR` (one flat folder), then deleted in Radarr with its download files and an import
+   subtitles (`<movie file name>.srt`, `<movie file name>.en.srt`) into `MOVIE_ARCHIVE_DIR` (one flat folder), then deleted in Radarr with its download files and an import
    exclusion. Archive name: `Title (Year) [Label]…` with labels for the edition and a dubbed language (neither English
    nor the original); a quality label (`[4K]`, `[1080p]`, `[720p]`, `[SD]`) only when that name already exists. A film
    of a series the archive numbers (the Plex collection named like the TMDB collection, e.g. `Mission Impossible 7 -
