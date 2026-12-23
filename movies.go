@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -164,26 +165,61 @@ func (a *App) ownedInPlex(tmdbID int) bool {
 	return err == nil && owned[tmdbID]
 }
 
-// mergePendingVersions asks Jellyfin to merge the versions of recently archived films; entries go after a success
-// or a day.
+// pendingMerge is an archived movie file with another version in the archive, to be merged in Jellyfin.
+type pendingMerge struct {
+	TmdbID int       `json:"tmdb_id"`
+	Since  time.Time `json:"since"`
+}
+
+// mergeLog persists the merges that wait for Jellyfin to scan the new file (MERGE_STATE_FILE).
+type mergeLog struct {
+	mu    sync.Mutex
+	path  string
+	items map[string]pendingMerge // by file name in the archive
+}
+
+func (a *App) mergeLog() *mergeLog {
+	a.mergesOnce.Do(func() {
+		a.merges = &mergeLog{path: a.Config.MergeStateFile, items: map[string]pendingMerge{}}
+		readState("Archive", a.merges.path, &a.merges.items)
+	})
+	return a.merges
+}
+
+func (l *mergeLog) saveLocked() { writeState("Archive", l.path, l.items) }
+
+// mergePendingVersions asks Jellyfin to merge the versions of recently archived films. An entry goes once a merge
+// included its file, or after a day; a merge of only older versions doesn't finish it.
 func (a *App) mergePendingVersions() {
-	if a.Jellyfin == nil {
+	if a.Jellyfin == nil || a.Config.DryRun {
 		return
 	}
-	a.mergeMu.Lock()
-	defer a.mergeMu.Unlock()
-	for id, since := range a.pendingMerges {
-		n, err := a.Jellyfin.MergeArchiveVersions(id, a.Config.MovieArchiveHostPath)
-		switch {
-		case err != nil:
+	l := a.mergeLog()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.items) == 0 {
+		return
+	}
+	defer l.saveLocked()
+	films := map[int]bool{}
+	for _, p := range l.items {
+		films[p.TmdbID] = true
+	}
+	for id := range films {
+		merged, err := a.Jellyfin.MergeArchiveVersions(id, a.Config.MovieArchiveHostPath)
+		if err != nil {
 			log.Printf("Archive: jellyfin version merge for tmdb %d: %v", id, err)
-		case n > 1:
-			log.Printf("Archive: merged %d versions of tmdb %d in Jellyfin", n, id)
-			delete(a.pendingMerges, id)
-			continue
+		} else if len(merged) > 0 {
+			log.Printf("Archive: merged %d versions of tmdb %d in Jellyfin", len(merged), id)
 		}
-		if a.now().Sub(since) > 24*time.Hour {
-			delete(a.pendingMerges, id)
+		for _, path := range merged {
+			delete(l.items, filepath.Base(path))
+		}
+	}
+	for file, p := range l.items {
+		if a.now().Sub(p.Since) > 24*time.Hour {
+			log.Printf("Archive: giving up on merging %s in Jellyfin: not merged within a day", file)
+			delete(l.items, file)
 		}
 	}
 }
@@ -327,19 +363,18 @@ func (a *App) ArchiveMovies() {
 			log.Printf("Archive: %s copied, but it is playing, removing it later", name)
 			continue
 		}
+		if other { // before the removal: once the movie is out of Radarr, no later run would note it
+			l := a.mergeLog()
+			l.mu.Lock()
+			l.items[archiveName(files[:1], files[0], stem)] = pendingMerge{TmdbID: m.TmdbID, Since: a.now()}
+			l.saveLocked()
+			l.mu.Unlock()
+		}
 		if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=true&addImportExclusion=true", m.ID), nil, nil); err != nil {
 			log.Printf("Archive: %s copied, but removing it from Radarr failed: %v", name, err)
 			continue
 		}
 		log.Printf("Archive: moved %s (%s) to %s as %q (%d file(s)); removed from Radarr with an exclusion", name, why, a.Config.MovieArchiveDir, stem, len(files))
-		if other {
-			a.mergeMu.Lock()
-			if a.pendingMerges == nil {
-				a.pendingMerges = map[int]time.Time{}
-			}
-			a.pendingMerges[m.TmdbID] = a.now()
-			a.mergeMu.Unlock()
-		}
 		metrics.Inc("curator_actions_total", "action", "movie_archived")
 	}
 }

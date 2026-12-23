@@ -130,8 +130,9 @@ func (j *Jellyfin) FavoriteMovies(users []string) (map[int]bool, error) {
 
 // MergeArchiveVersions links the Jellyfin items of one film (TMDB id) below pathPrefix into one item with several
 // versions; Jellyfin groups versions by itself only inside a per-movie folder, and the archive is flat. Groups of
-// more than six items are refused (a broken filter or a mismatch, not versions). Returns how many items were merged.
-func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) (int, error) {
+// more than six items are refused (a broken filter or a mismatch, not versions). Returns the paths of the merged
+// items, none when there are fewer than two.
+func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) ([]string, error) {
 	var items struct {
 		Items []struct {
 			ID          string            `json:"Id"`
@@ -140,9 +141,9 @@ func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) (int, err
 		} `json:"Items"`
 	}
 	if err := j.allMovies("ProviderIds,Path", &items); err != nil {
-		return 0, err
+		return nil, err
 	}
-	var ids []string
+	var ids, paths []string
 	for _, it := range items.Items {
 		if !strings.HasPrefix(it.Path, strings.TrimRight(pathPrefix, "/")+"/") {
 			continue
@@ -150,27 +151,28 @@ func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) (int, err
 		for k, v := range it.ProviderIds {
 			if strings.EqualFold(k, "tmdb") && v == strconv.Itoa(tmdbID) {
 				ids = append(ids, it.ID)
+				paths = append(paths, it.Path)
 			}
 		}
 	}
 	if len(ids) < 2 {
-		return 0, nil
+		return nil, nil
 	}
 	if len(ids) > 6 {
-		return 0, fmt.Errorf("%d items for tmdb %d, not merging", len(ids), tmdbID)
+		return nil, fmt.Errorf("%d items for tmdb %d, not merging", len(ids), tmdbID)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), "POST", j.BaseURL+"/Videos/MergeVersions?ids="+strings.Join(ids, ","), nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("MediaBrowser Token=%q", j.APIKey))
 	resp, err := j.Client.Do(req)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	resp.Body.Close()
 	if !isSuccess(resp.StatusCode) {
-		return 0, fmt.Errorf("jellyfin merge versions: %s", resp.Status)
+		return nil, fmt.Errorf("jellyfin merge versions: %s", resp.Status)
 	}
-	return len(ids), nil
+	return paths, nil
 }

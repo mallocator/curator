@@ -169,8 +169,8 @@ func TestCollectionFilmsAndMergeVersions(t *testing.T) {
 	}))
 	defer jf.Close()
 	j := NewJellyfin(jf.URL, "k")
-	if got, err := j.MergeArchiveVersions(949, "/volume1/Video/Movies"); err != nil || got != 3 || merged != "a,b,c" {
-		t.Fatalf("merged %q (%d, %v): only the archive copies of this film", merged, got, err)
+	if got, err := j.MergeArchiveVersions(949, "/volume1/Video/Movies"); err != nil || len(got) != 3 || merged != "a,b,c" {
+		t.Fatalf("merged %q (%q, %v): only the archive copies of this film", merged, got, err)
 	}
 	n, merged = 8, ""
 	if _, err := j.MergeArchiveVersions(949, "/volume1/Video/Movies"); err == nil || merged != "" || !strings.Contains(err.Error(), "not merging") {

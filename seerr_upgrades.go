@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -231,32 +229,12 @@ type seerrUpgradeLog struct {
 	items map[int]*seerrUpgradeRecord
 }
 
-func (l *seerrUpgradeLog) save() {
-	if l.path == "" {
-		return
-	}
-	data, err := json.MarshalIndent(l.items, "", " ")
-	if err == nil {
-		tmp := l.path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o644); err == nil {
-			err = os.Rename(tmp, l.path)
-		}
-	}
-	if err != nil {
-		log.Printf("Seerr upgrades: saving %s: %v", l.path, err)
-	}
-}
+func (l *seerrUpgradeLog) save() { writeState("Seerr upgrades", l.path, l.items) }
 
 func (a *App) seerrUpgradeLog() *seerrUpgradeLog {
 	a.seerrUpgradesOnce.Do(func() {
 		l := &seerrUpgradeLog{path: a.Config.SeerrUpgradeStateFile, items: map[int]*seerrUpgradeRecord{}}
-		if data, err := os.ReadFile(l.path); err == nil {
-			if err := json.Unmarshal(data, &l.items); err != nil {
-				log.Printf("Seerr upgrades: reading %s: %v", l.path, err)
-			}
-		} else if l.path != "" && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("Seerr upgrades: reading %s: %v", l.path, err)
-		}
+		readState("Seerr upgrades", l.path, &l.items)
 		a.seerrUpgrades = l
 	})
 	return a.seerrUpgrades

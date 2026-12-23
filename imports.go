@@ -2,11 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -93,14 +91,7 @@ type groupStats struct {
 
 func loadGroupStats(path string) *groupStats {
 	g := &groupStats{path: path, Groups: map[string][]float64{}, Files: map[string]int64{}, Flagged: map[string]int64{}}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, g); err != nil {
-			log.Printf("Imports: reading %s: %v", path, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("Imports: reading %s: %v", path, err)
-	}
+	readState("Imports", path, g)
 	for _, m := range []*map[string]int64{&g.Files, &g.Flagged} {
 		if *m == nil {
 			*m = map[string]int64{}
@@ -112,21 +103,7 @@ func loadGroupStats(path string) *groupStats {
 	return g
 }
 
-func (g *groupStats) saveLocked() {
-	if g.path == "" {
-		return
-	}
-	data, err := json.MarshalIndent(g, "", " ")
-	if err == nil {
-		tmp := g.path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o644); err == nil {
-			err = os.Rename(tmp, g.path)
-		}
-	}
-	if err != nil {
-		log.Printf("Imports: saving %s: %v", g.path, err)
-	}
-}
+func (g *groupStats) saveLocked() { writeState("Imports", g.path, g) }
 
 func median(v []float64) float64 {
 	s := append([]float64(nil), v...)

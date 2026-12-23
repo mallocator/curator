@@ -107,7 +107,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    of a series the archive numbers (the Plex collection named like the TMDB collection, e.g. `Mission Impossible 7 -
    Dead Reckoning (2023)`) continues the numbering when it's newer than all of them (`Mission Impossible 8 - The Final
    Reckoning`). Another version of a film already in the archive is merged into one Jellyfin item once Jellyfin has
-   scanned it (`/Videos/MergeVersions`; Jellyfin groups versions by itself only in per-movie folders). A file of the
+   scanned it (`/Videos/MergeVersions`; Jellyfin groups versions by itself only in per-movie folders); curator tries
+   for a day, also across restarts (`MERGE_STATE_FILE`). A file of the
    same name but different size stops it (nothing is overwritten). When a subtitle copy or the removal from Radarr
    fails, the next check tries again and keeps the copy already in the archive (same content, whatever its name)
    instead of adding a second one. A movie that is playing waits for a later check, also while Plex or Jellyfin, if
@@ -214,6 +215,7 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `ANIME_ARCHIVE_DIR` | | Archive root for Sonarr series of type anime (default: `ARCHIVE_DIR`) |
 | `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go; empty disables |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
+| `MERGE_STATE_FILE` | `/data/merges.json` | Archived versions waiting for their merge in Jellyfin |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
 | `RADARR_URL`, `RADARR_API_KEY` | | Radarr for per-user movie folders |

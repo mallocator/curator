@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestArchiveMoviesMovesTaggedMovies(t *testing.T) {
@@ -192,7 +196,7 @@ func retryApp(t *testing.T, failDeletes int) (a *App, gone func() bool) {
 		case removed:
 			w.Write([]byte("[]"))
 		default:
-			json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "title": "Heat", "year": 1995, "tags": []int{9}, "hasFile": true,
+			json.NewEncoder(w).Encode([]map[string]any{{"id": 1, "tmdbId": 949, "title": "Heat", "year": 1995, "tags": []int{9}, "hasFile": true,
 				"movieFile": map[string]any{"path": movie}}})
 		}
 	}))
@@ -398,5 +402,136 @@ func TestArchiveMoviesPlayingStartsDuringCopy(t *testing.T) {
 				t.Errorf("removed %q from Radarr, want 2", f.deletedIDs())
 			}
 		})
+	}
+}
+
+// mergeServer is a Jellyfin whose library holds the archive files that items returns, as name -> TMDB id; merges
+// returns the names of each merge so far. A merge of failTmdb's versions fails.
+func mergeServer(t *testing.T, a *App, failTmdb int, items func() map[string]int) (merges func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var done []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			fmt.Fprint(w, `[{"Id":"u1","Name":"mallox","Policy":{"IsAdministrator":true}}]`)
+		case "/Users/u1/Items":
+			list := []map[string]any{}
+			for name, id := range items() {
+				list = append(list, map[string]any{"Id": url.QueryEscape(name), "Path": "/volume1/Video/Movies/" + name,
+					"ProviderIds": map[string]string{"Tmdb": strconv.Itoa(id)}})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"Items": list})
+		case "/Sessions":
+			w.Write([]byte("[]"))
+		case "/Videos/MergeVersions":
+			names := strings.Split(r.URL.Query().Get("ids"), ",")
+			if items()[names[0]] == failTmdb {
+				http.Error(w, "locked", http.StatusInternalServerError)
+				return
+			}
+			slices.Sort(names)
+			mu.Lock()
+			defer mu.Unlock()
+			done = append(done, strings.Join(names, " + "))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a.Jellyfin = NewJellyfin(srv.URL, "k")
+	a.Config.MovieArchiveHostPath = "/volume1/Video/Movies"
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(done)
+	}
+}
+
+// Two older versions that were never merged don't finish the merge of the new one, which Jellyfin lists later.
+func TestMergeWaitsForTheNewVersion(t *testing.T) {
+	a, _ := retryApp(t, 0)
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), "older")
+	items := map[string]int{"Heat (1995).mkv": 949, "old2.mkv": 949}
+	merges := mergeServer(t, a, -1, func() map[string]int { return items })
+	a.ArchiveMovies() // archives "Heat (1995) [SD].mkv"
+	a.ArchiveMovies() // merges the older two
+	items = map[string]int{"Heat (1995).mkv": 949, "Heat (1995) [SD].mkv": 949}
+	a.ArchiveMovies()
+	a.ArchiveMovies() // finished: no further merge
+	want := []string{"Heat (1995).mkv + old2.mkv", "Heat (1995) [SD].mkv + Heat (1995).mkv"}
+	if got := merges(); !slices.Equal(got, want) {
+		t.Errorf("merged %q, want %q", got, want)
+	}
+}
+
+// restart is the app after a restart: the same settings and servers, nothing in memory.
+func restart(a *App) *App {
+	return &App{Config: a.Config, Queue: a.Queue, Radarr: a.Radarr, Jellyfin: a.Jellyfin, Now: a.Now}
+}
+
+func TestPendingMergeSurvivesRestart(t *testing.T) {
+	a, _ := retryApp(t, 0)
+	a.Config.MergeStateFile = filepath.Join(t.TempDir(), "merges.json")
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), "older")
+	items := map[string]int{"Heat (1995).mkv": 949}
+	merges := mergeServer(t, a, -1, func() map[string]int { return items })
+	a.ArchiveMovies()
+
+	items = map[string]int{"Heat (1995).mkv": 949, "Heat (1995) [SD].mkv": 949}
+	a = restart(a)
+	a.Config.DryRun = true
+	a.ArchiveMovies()
+	if got := merges(); len(got) != 0 {
+		t.Fatalf("a dry run merged %q", got)
+	}
+	a = restart(a)
+	a.Config.DryRun = false
+	a.ArchiveMovies()
+	restart(a).ArchiveMovies() // finished: the state file no longer holds it
+	if got, want := merges(), []string{"Heat (1995) [SD].mkv + Heat (1995).mkv"}; !slices.Equal(got, want) {
+		t.Errorf("merged %q, want %q", got, want)
+	}
+}
+
+// Radarr can remove the movie and still answer with an error; no later run sees the movie then.
+func TestPendingMergeNotedBeforeRadarrRemoval(t *testing.T) {
+	a, _ := retryApp(t, 1)
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), "older")
+	a.ArchiveMovies()
+	if _, ok := a.mergeLog().items["Heat (1995) [SD].mkv"]; !ok {
+		t.Errorf("pending merges %v miss the new version", a.mergeLog().items)
+	}
+}
+
+// One film's failing merge doesn't stop the others; an entry goes a day after its film was archived.
+func TestPendingMergesFailAndExpire(t *testing.T) {
+	a, _ := retryApp(t, 0)
+	items := map[string]int{"Heat (1995).mkv": 949, "Heat (1995) [4K].mkv": 949, "Ronin (1998).mkv": 8195, "Ronin (1998) [4K].mkv": 8195}
+	merges := mergeServer(t, a, 949, func() map[string]int { return items })
+	start := a.now()
+	l := a.mergeLog()
+	l.items["Heat (1995) [4K].mkv"] = pendingMerge{TmdbID: 949, Since: start}
+	l.items["Ronin (1998) [4K].mkv"] = pendingMerge{TmdbID: 8195, Since: start}
+	l.items["Alien (1979) [4K].mkv"] = pendingMerge{TmdbID: 348, Since: start} // never scanned
+
+	pending := func(after time.Duration) []string {
+		a.Now = func() time.Time { return start.Add(after) }
+		a.mergePendingVersions()
+		var names []string
+		for name := range l.items {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	if got, want := pending(24*time.Hour), []string{"Alien (1979) [4K].mkv", "Heat (1995) [4K].mkv"}; !slices.Equal(got, want) {
+		t.Errorf("pending after 24 hours: %q, want %q", got, want)
+	}
+	if got, want := merges(), []string{"Ronin (1998) [4K].mkv + Ronin (1998).mkv"}; !slices.Equal(got, want) {
+		t.Errorf("merged %q, want %q", got, want)
+	}
+	if got := pending(24*time.Hour + time.Minute); len(got) != 0 {
+		t.Errorf("pending after more than 24 hours: %q", got)
 	}
 }

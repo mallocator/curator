@@ -38,8 +38,8 @@ type App struct {
 	seerrUpgrades     *seerrUpgradeLog // better versions through Seerr issues (seerr_upgrades.go)
 	seerrUpgradesOnce sync.Once
 
-	mergeMu       sync.Mutex
-	pendingMerges map[int]time.Time // archived movies with another version: merge in Jellyfin once it has scanned them
+	merges     *mergeLog // archived movies to merge in Jellyfin once it has scanned them (movies.go)
+	mergesOnce sync.Once
 }
 
 func (a *App) now() time.Time {

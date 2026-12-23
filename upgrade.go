@@ -1,13 +1,11 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -231,32 +229,11 @@ type upgradeLog struct {
 
 func loadUpgradeLog(path string) *upgradeLog {
 	l := &upgradeLog{path: path, items: map[string]upgradeRecord{}}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &l.items); err != nil {
-			log.Printf("Upgrades: reading %s: %v", path, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("Upgrades: reading %s: %v", path, err)
-	}
+	readState("Upgrades", path, &l.items)
 	return l
 }
 
-func (l *upgradeLog) save() {
-	if l.path == "" {
-		return
-	}
-	data, err := json.MarshalIndent(l.items, "", " ")
-	if err == nil {
-		tmp := l.path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o644); err == nil {
-			err = os.Rename(tmp, l.path)
-		}
-	}
-	if err != nil {
-		log.Printf("Upgrades: saving %s: %v", l.path, err)
-	}
-}
+func (l *upgradeLog) save() { writeState("Upgrades", l.path, l.items) }
 
 func (a *App) upgradeLog() *upgradeLog {
 	a.upgradesOnce.Do(func() { a.upgrades = loadUpgradeLog(a.Config.UpgradeStateFile) })

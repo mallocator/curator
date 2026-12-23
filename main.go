@@ -49,6 +49,7 @@ type Config struct {
 	MovieArchiveDir      string // Radarr movies tagged MovieArchiveTag are moved here (movies.go); empty disables
 	MovieArchiveHostPath string // the same folder as Jellyfin sees it (version merging)
 	MovieArchiveTag      string
+	MergeStateFile       string // archived movies waiting for their merge in Jellyfin
 	JellyfinURL          string
 	JellyfinAPIKey       string
 	JellyfinArchiveUsers []string // their Jellyfin favourites (movies) are archived like the Radarr tag
@@ -263,6 +264,7 @@ func loadConfig() (Config, error) {
 		MovieArchiveDir:      getEnv("MOVIE_ARCHIVE_DIR", ""),
 		MovieArchiveTag:      getEnv("MOVIE_ARCHIVE_TAG", "archive"),
 		MovieArchiveHostPath: getEnv("MOVIE_ARCHIVE_HOST_PATH", "/volume1/Video/Movies"),
+		MergeStateFile:       getEnv("MERGE_STATE_FILE", "/data/merges.json"),
 		JellyfinURL:          strings.TrimRight(getEnv("JELLYFIN_URL", ""), "/"),
 		JellyfinAPIKey:       getEnv("JELLYFIN_API_KEY", ""),
 		JellyfinArchiveUsers: splitList(getEnv("JELLYFIN_ARCHIVE_USERS", "")),
