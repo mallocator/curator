@@ -20,6 +20,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -118,7 +119,12 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "healthcheck":
-			os.Exit(healthcheck(getInt("PORT", 3333)))
+			var env settings
+			port := env.getInt("PORT", 3333)
+			if err := errors.Join(env.errs...); err != nil {
+				log.Fatal(err)
+			}
+			os.Exit(healthcheck(port))
 		case "archive-importer":
 			if err := runArchiveImporter(); err != nil {
 				log.Fatal(err)
@@ -128,7 +134,10 @@ func main() {
 			os.Exit(archiveImportHealthcheck())
 		}
 	}
-	config := loadConfig()
+	config, err := loadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
 	queue, err := LoadQueue(config.StateFile)
 	if err != nil {
 		log.Fatalf("Loading queue %s: %v", config.StateFile, err)
@@ -231,15 +240,18 @@ func loop(interval time.Duration, fn func()) {
 	}
 }
 
-func loadConfig() Config {
+// loadConfig reads the settings. The error names every number, duration and yes/no setting that can't be read:
+// a guessed value could delete more, or sooner, than its owner wants.
+func loadConfig() (Config, error) {
+	var env settings
 	c := Config{
-		Port:          getInt("PORT", 3333),
+		Port:          env.getInt("PORT", 3333),
 		OutputDir:     getEnv("OUTPUT_DIR", ""), // marker files are optional (the old Tautulli-era "watched" folder)
 		StateFile:     getEnv("STATE_FILE", "/data/pending.json"),
-		GracePeriod:   getDuration("GRACE_PERIOD", 24*time.Hour),
-		CheckInterval: getDuration("CHECK_INTERVAL", 5*time.Minute),
-		DryRun:        getEnv("DRY_RUN", "false") == "true",
-		Debug:         getEnv("DEBUG", "false") == "true",
+		GracePeriod:   env.getDuration("GRACE_PERIOD", 24*time.Hour),
+		CheckInterval: env.getDuration("CHECK_INTERVAL", 5*time.Minute),
+		DryRun:        env.getBool("DRY_RUN", false),
+		Debug:         env.getBool("DEBUG", false),
 
 		SonarrURL:            strings.TrimRight(getEnv("SONARR_URL", ""), "/"),
 		SonarrAPIKey:         getEnv("SONARR_API_KEY", ""),
@@ -267,15 +279,15 @@ func loadConfig() Config {
 
 		SimklClientID:         getEnv("SIMKL_CLIENT_ID", ""),
 		SimklTokenFile:        getEnv("SIMKL_TOKEN_FILE", "/data/simkl.json"),
-		SimklInterval:         getDuration("SIMKL_INTERVAL", 6*time.Hour),
+		SimklInterval:         env.getDuration("SIMKL_INTERVAL", 6*time.Hour),
 		SimklRulesFile:        getEnv("SIMKL_RULES_FILE", "/data/simkl-rules.json"),
 		SeerrURL:              strings.TrimRight(getEnv("SEERR_URL", ""), "/"),
 		SeerrAPIKey:           getEnv("SEERR_API_KEY", ""),
-		SeerrUserID:           getInt("SEERR_USER_ID", 1),
-		SeerrReconcile:        getDuration("SEERR_RECONCILE_INTERVAL", 24*time.Hour),
-		SeerrUpgradeInterval:  getDuration("SEERR_UPGRADE_INTERVAL", 15*time.Minute),
+		SeerrUserID:           env.getInt("SEERR_USER_ID", 1),
+		SeerrReconcile:        env.getDuration("SEERR_RECONCILE_INTERVAL", 24*time.Hour),
+		SeerrUpgradeInterval:  env.getDuration("SEERR_UPGRADE_INTERVAL", 15*time.Minute),
 		SeerrUpgradeProfile:   getEnv("SEERR_UPGRADE_PROFILE", "4K preferred"),
-		SeerrUpgradeDays:      getInt("SEERR_UPGRADE_DAYS", 14),
+		SeerrUpgradeDays:      env.getInt("SEERR_UPGRADE_DAYS", 14),
 		SeerrUpgradeStateFile: getEnv("SEERR_UPGRADE_STATE_FILE", "/data/seerr-upgrades.json"),
 		PlexURL:               strings.TrimRight(getEnv("PLEX_URL", ""), "/"),
 		PlexCollection:        getEnv("PLEX_COLLECTION_ROOT", "/volume1/Video"),
@@ -284,27 +296,27 @@ func loadConfig() Config {
 		QbtUser:        getEnv("QBT_USER", ""),
 		QbtPass:        getEnv("QBT_PASS", ""),
 		QbtCAFile:      getEnv("QBT_CA_FILE", ""),
-		SweepInterval:  getDuration("SWEEP_INTERVAL", 15*time.Minute),
+		SweepInterval:  env.getDuration("SWEEP_INTERVAL", 15*time.Minute),
 		SweepRoot:      getEnv("SWEEP_ROOT", "/downloads"),
 		SweepSkipCats:  splitList(getEnv("SWEEP_SKIP_CATEGORIES", "sonarr,radarr")),
-		SweepMaxRemove: getInt("SWEEP_MAX_REMOVE", 5),
-		StallTimeout:   getDuration("STALL_TIMEOUT", 12*time.Hour),
-		StoppedTimeout: getDuration("STOPPED_TIMEOUT", 24*time.Hour),
-		StatsInterval:  getDuration("STATS_INTERVAL", 2*time.Minute),
+		SweepMaxRemove: env.getInt("SWEEP_MAX_REMOVE", 5),
+		StallTimeout:   env.getDuration("STALL_TIMEOUT", 12*time.Hour),
+		StoppedTimeout: env.getDuration("STOPPED_TIMEOUT", 24*time.Hour),
+		StatsInterval:  env.getDuration("STATS_INTERVAL", 2*time.Minute),
 
-		WatchedPoll:     getDuration("WATCHED_POLL_INTERVAL", 10*time.Minute),
-		WatchedLookback: getDuration("WATCHED_LOOKBACK", 48*time.Hour),
-		WatchedMaxAge:   getDuration("WATCHED_MAX_AGE", 4*time.Hour),
-		WatchedBurstMax: getInt("WATCHED_BURST_MAX", 25),
+		WatchedPoll:     env.getDuration("WATCHED_POLL_INTERVAL", 10*time.Minute),
+		WatchedLookback: env.getDuration("WATCHED_LOOKBACK", 48*time.Hour),
+		WatchedMaxAge:   env.getDuration("WATCHED_MAX_AGE", 4*time.Hour),
+		WatchedBurstMax: env.getInt("WATCHED_BURST_MAX", 25),
 		WatchedSeenFile: getEnv("WATCHED_SEEN_FILE", "/data/watched-seen.json"),
 
-		UpgradeInterval:     getDuration("UPGRADE_INTERVAL", 10*time.Minute),
-		UpgradeWindow:       getDuration("UPGRADE_WINDOW", 14*24*time.Hour),
-		UpgradeLateInterval: getDuration("UPGRADE_LATE_INTERVAL", 7*24*time.Hour),
-		UpgradeFallback:     getDuration("UPGRADE_FALLBACK", 48*time.Hour),
-		UpgradeMaxSearches:  getInt("UPGRADE_MAX_SEARCHES", 6),
+		UpgradeInterval:     env.getDuration("UPGRADE_INTERVAL", 10*time.Minute),
+		UpgradeWindow:       env.getDuration("UPGRADE_WINDOW", 14*24*time.Hour),
+		UpgradeLateInterval: env.getDuration("UPGRADE_LATE_INTERVAL", 7*24*time.Hour),
+		UpgradeFallback:     env.getDuration("UPGRADE_FALLBACK", 48*time.Hour),
+		UpgradeMaxSearches:  env.getInt("UPGRADE_MAX_SEARCHES", 6),
 		UpgradeStateFile:    getEnv("UPGRADE_STATE_FILE", "/data/upgrades.json"),
-		ImportMinMBPerMin:   float64(getInt("IMPORT_MIN_MB_PER_MIN", 12)),
+		ImportMinMBPerMin:   float64(env.getInt("IMPORT_MIN_MB_PER_MIN", 12)),
 		GroupStatsFile:      getEnv("GROUP_STATS_FILE", "/data/groups.json"),
 
 		DeleteRoots:   splitList(getEnv("DELETE_ROOTS", "/downloads")),
@@ -313,7 +325,7 @@ func loadConfig() Config {
 	if len(c.SearchDirs) == 0 {
 		c.SearchDirs = folderValues(c.UserFolders)
 	}
-	return c
+	return c, errors.Join(env.errs...)
 }
 
 // folderValues returns the distinct USER_FOLDERS base folders, sorted: the SEARCH_DIRS default.
@@ -335,22 +347,42 @@ func getEnv(key, defaultValue string) string {
 	return defaultValue
 }
 
-func getInt(key string, defaultValue int) int {
-	v, err := strconv.Atoi(getEnv(key, strconv.Itoa(defaultValue)))
+// settings reads typed settings and collects an error for each that can't be read. Unset or empty means the default.
+type settings struct{ errs []error }
+
+func (s *settings) getInt(key string, defaultValue int) int {
+	return readSetting(s, key, defaultValue, strconv.Atoi, "a whole number such as 5")
+}
+
+func (s *settings) getDuration(key string, defaultValue time.Duration) time.Duration {
+	return readSetting(s, key, defaultValue, time.ParseDuration, "a duration such as 30m or 168h (7 days; there is no unit for days)")
+}
+
+func (s *settings) getBool(key string, defaultValue bool) bool {
+	return readSetting(s, key, defaultValue, parseBool, "true or false")
+}
+
+func readSetting[T any](s *settings, key string, defaultValue T, parse func(string) (T, error), want string) T {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return defaultValue
+	}
+	v, err := parse(value)
 	if err != nil {
-		log.Printf("Invalid %s, using %d", key, defaultValue)
+		s.errs = append(s.errs, fmt.Errorf("invalid setting %s=%q: use %s", key, value, want))
 		return defaultValue
 	}
 	return v
 }
 
-func getDuration(key string, defaultValue time.Duration) time.Duration {
-	v, err := time.ParseDuration(getEnv(key, defaultValue.String()))
-	if err != nil {
-		log.Printf("Invalid %s, using %s", key, defaultValue)
-		return defaultValue
+func parseBool(s string) (bool, error) {
+	switch strings.ToLower(s) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "false", "0", "no", "off":
+		return false, nil
 	}
-	return v
+	return false, strconv.ErrSyntax
 }
 
 // parseMap reads "a=x,b=y".

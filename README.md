@@ -178,6 +178,15 @@ refused and logged.
 
 ## Configuration
 
+curator doesn't start when a number, duration or yes/no setting can't be read: it logs the setting, its value and an
+example that works, and exits. With a Docker restart policy the container then restarts in a loop until the value is
+fixed. An unset or empty setting uses its default. Accepted values:
+
+- **Yes/no** (`DRY_RUN`, `DEBUG`): `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`, in upper or lower case.
+- **Durations**: a number with a unit, such as `90s`, `30m`, `24h` or `1h30m`. There is no unit for days: 7 days are
+  `168h`. `0` needs no unit.
+- **Numbers**: whole numbers such as `5`.
+
 | Variable | Default | |
 |---|---|---|
 | `PORT` | `3333` | Webhook server |

@@ -343,7 +343,10 @@ func requestArchiveCopy(socket, src, dst string, size int64) error {
 }
 
 func runArchiveImporter() error {
-	cfg := loadConfig()
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
 	roots := []string{cfg.ArchiveDir}
 	for _, root := range []string{cfg.AnimeArchiveDir, cfg.MovieArchiveDir} {
 		if root != "" {
