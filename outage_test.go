@@ -191,12 +191,19 @@ func TestRadarrOutageKeepsMovie(t *testing.T) {
 func TestJellyfinOutageKeepsMovie(t *testing.T) {
 	a, f, _ := movieApp(t)
 	down, before := true, counterValue(gaveUpSeries)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if down {
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 			return
 		}
-		w.Write([]byte(`[]`)) // no users, no sessions
+		switch r.URL.Path {
+		case "/Users":
+			w.Write([]byte(`[{"Id":"u1","Name":"mallox"}]`))
+		case "/Users/u1/Items":
+			w.Write([]byte(`{"Items":[]}`)) // no favourites
+		default:
+			w.Write([]byte(`[]`)) // no sessions
+		}
 	}))
 	defer srv.Close()
 	a.Jellyfin = NewJellyfin(srv.URL, "k")
@@ -209,6 +216,50 @@ func TestJellyfinOutageKeepsMovie(t *testing.T) {
 	a.ProcessDue()
 	if f.deletedIDs() != "1" || len(a.Queue.Items()) != 0 {
 		t.Fatalf("after the outage: deleted %q, queue %+v", f.deletedIDs(), a.Queue.Items())
+	}
+}
+
+// A name in JELLYFIN_ARCHIVE_USERS that Jellyfin doesn't have hides that user's favourites: the movie stays queued
+// until the setting is fixed.
+func TestUnknownArchiveUserKeepsMovie(t *testing.T) {
+	for name, tc := range map[string]struct{ favourites, deleted string }{
+		"favourite":     {`{"Items":[{"ProviderIds":{"Tmdb":"1377237"}}]}`, ""},
+		"not favourite": {`{"Items":[]}`, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			before, logged := counterValue(gaveUpSeries), captureLog(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/Users":
+					w.Write([]byte(`[{"Id":"u1","Name":"mallox"},{"Id":"u2","Name":"alice"}]`))
+				case "/Users/u1/Items":
+					w.Write([]byte(tc.favourites))
+				case "/Users/u2/Items":
+					w.Write([]byte(`{"Items":[]}`))
+				default:
+					w.Write([]byte(`[]`)) // no sessions
+				}
+			}))
+			defer srv.Close()
+			a.Jellyfin = NewJellyfin(srv.URL, "k")
+			a.Config.JellyfinArchiveUsers = []string{"alice", "malox"}
+			watchMovie(a, "mallox", "Runner", 2026, 1377237, 25*time.Hour)
+			checkOften(a)
+			wantStillQueued(t, a, before)
+			if f.deletedIDs() != "" {
+				t.Fatalf("deleted %q with an unknown archive user", f.deletedIDs())
+			}
+			if !strings.Contains(logged.String(), `no such Jellyfin user: "malox"`) {
+				t.Fatalf("the log doesn't name the unknown user:\n%s", logged)
+			}
+
+			a.Config.JellyfinArchiveUsers = []string{"alice", "Mallox"}
+			a.ProcessDue()
+			if f.deletedIDs() != tc.deleted || len(a.Queue.Items()) != 0 {
+				t.Fatalf("after fixing the name: deleted %q, queue %+v", f.deletedIDs(), a.Queue.Items())
+			}
+		})
 	}
 }
 

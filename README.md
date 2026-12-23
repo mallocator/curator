@@ -192,7 +192,7 @@ refused and logged.
 | `ANIME_ARCHIVE_DIR` | | Archive root for Sonarr series of type anime (default: `ARCHIVE_DIR`) |
 | `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go; empty disables |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
 | `RADARR_URL`, `RADARR_API_KEY` | | Radarr for per-user movie folders |
 | `USER_FOLDERS` | | `2-alice=/base,1-mallox=/base2` (Seerr tag labels; a plain name also routes but can't be created as a tag) |

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,22 +81,29 @@ func (j *Jellyfin) allMovies(fields string, out any) error {
 	return j.get("/Users/"+id+"/Items?"+q.Encode(), out)
 }
 
-// FavoriteMovies returns the TMDB IDs of the movies the named users marked as favourite.
+// errNoSuchUser marks a configured user name Jellyfin doesn't have. It is about the setting, not the queued movie, so
+// ProcessDue keeps the movie without counting an attempt.
+var errNoSuchUser = errors.New("no such Jellyfin user")
+
+// FavoriteMovies returns the TMDB IDs of the movies the named users marked as favourite. A name Jellyfin doesn't have
+// is an error (errNoSuchUser): that user's favourites would be missed.
 func (j *Jellyfin) FavoriteMovies(users []string) (map[int]bool, error) {
-	var all []struct {
+	type jellyfinUser struct {
 		ID   string `json:"Id"`
 		Name string `json:"Name"`
 	}
+	var all []jellyfinUser
 	if err := j.get("/Users", &all); err != nil {
 		return nil, err
 	}
+	for _, n := range users {
+		if !slices.ContainsFunc(all, func(u jellyfinUser) bool { return strings.EqualFold(n, u.Name) }) {
+			return nil, fmt.Errorf("JELLYFIN_ARCHIVE_USERS: %w: %q", errNoSuchUser, n)
+		}
+	}
 	ids := map[int]bool{}
 	for _, u := range all {
-		wanted := false
-		for _, n := range users {
-			wanted = wanted || strings.EqualFold(n, u.Name)
-		}
-		if !wanted {
+		if !slices.ContainsFunc(users, func(n string) bool { return strings.EqualFold(n, u.Name) }) {
 			continue
 		}
 		var items struct {
