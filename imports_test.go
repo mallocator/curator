@@ -298,3 +298,52 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 		t.Errorf("grabbed %v, want tiny (the only approved release)", got)
 	}
 }
+
+// Marking a grab failed makes the app fetch a replacement, so a mislabeled file in the archive is only measured.
+func TestCheckImportsLeavesArchiveAlone(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	a := newTestApp(t)
+	var files, imports, movies []any
+	for i, dir := range append(useArchive(a), "/downloads/ravi/X") {
+		id := i + 1
+		file := map[string]any{"id": id, "path": dir + "/file.mkv", "size": 900 << 20, "releaseGroup": "Fake",
+			"dateAdded": now.Add(-time.Hour).Format(time.RFC3339),
+			"quality":   map[string]any{"quality": map[string]any{"resolution": 1080}},
+			"mediaInfo": map[string]any{"runTime": "1:30:00", "resolution": "1280x720"}}
+		files = append(files, file)
+		imports = append(imports, importEvent(id, id, strconv.Itoa(id), "qBittorrent"))
+		movies = append(movies, map[string]any{"id": id, "title": "Film", "year": 1999, "movieFile": file})
+	}
+	var failed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			failed = append(failed, r.URL.Path)
+			return
+		}
+		var history []any
+		if id, _ := strconv.Atoi(r.URL.Query().Get("episodeId") + r.URL.Query().Get("movieId")); id > 0 {
+			history = []any{importEvent(id, id, strconv.Itoa(id), "qBittorrent"),
+				map[string]any{"id": id, "eventType": "grabbed", "date": "2026-10-15T10:00:00Z", "downloadId": strconv.Itoa(id)}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"/sonarr/api/v3/history":       history,
+			"/radarr/api/v3/history/movie": history,
+			"/sonarr/api/v3/history/since": imports,
+			"/sonarr/api/v3/episodefile":   files,
+			"/radarr/api/v3/movie":         movies,
+		}[r.URL.Path])
+	}))
+	defer srv.Close()
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow = 14 * 24 * time.Hour
+	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+	a.Sonarr, a.Radarr = NewSonarr(srv.URL+"/sonarr", "k"), NewArr(srv.URL+"/radarr", "k")
+	a.CheckImports()
+	slices.Sort(failed)
+	if got := strings.Join(failed, " "); got != "/radarr/api/v3/history/failed/5 /sonarr/api/v3/history/failed/5" {
+		t.Errorf("marked failed: %q, want only the files in the downloads (5)", got)
+	}
+	if n := len(a.groupStats().Groups["fake"]); n != 10 {
+		t.Errorf("measured %d files, want all 10", n)
+	}
+}

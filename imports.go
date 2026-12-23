@@ -17,7 +17,7 @@ import (
 //   - every file imported within UPGRADE_WINDOW is measured (MB per minute of runtime) and exported as a metric;
 //   - a file whose picture is smaller than its quality claims (a "1080p" release that is 720p) is mislabeled: its
 //     grab is marked failed in the app, which blocklists the release and searches again (the file stays until the
-//     replacement arrives). Once per file;
+//     replacement arrives). Once per file, and never for one in the archive, which the replacement would delete;
 //   - each release group's measured MB/min is kept (last 20 files). The upgrade search passes over approved releases
 //     of groups that reliably deliver less than IMPORT_MIN_MB_PER_MIN when the app approved something else too, which
 //     catches re-encoders the format lists don't know yet.
@@ -26,6 +26,7 @@ type importFile struct {
 	Key        string // "sonarr:<file id>", "radarr:<file id>"
 	App        string
 	Name       string
+	Path       string
 	Group      string
 	Size       int64
 	Added      time.Time
@@ -257,6 +258,10 @@ func radarrDownload(hist []arrEvent, f importFile) string {
 // flagMislabeled marks the grab of the file's own download as failed: the app blocklists that release and searches
 // again. A newer grab may be a better copy still downloading; a file without a download has no grab to mark.
 func (a *App) flagMislabeled(app *Arr, f importFile) bool {
+	if _, ok := a.inArchive(f.Path); ok {
+		log.Printf("Imports (%s): %s is mislabeled (%s for %dp) but in the archive, left alone", f.App, f.Name, f.MediaInfo.Resolution, f.Resolution)
+		return true
+	}
 	hist, err := app.history(f.HistoryQuery)
 	if err != nil {
 		log.Printf("Imports (%s): history of %s: %v", f.App, f.Name, err)
@@ -312,7 +317,7 @@ func (r arrFileResource) importFile(key, app, name, history string) (importFile,
 	if err != nil {
 		return importFile{}, false
 	}
-	f := importFile{Key: key, App: app, Name: name, Group: r.ReleaseGroup, Size: r.Size, Added: added,
+	f := importFile{Key: key, App: app, Name: name, Path: r.Path, Group: r.ReleaseGroup, Size: r.Size, Added: added,
 		Resolution: r.Quality.Quality.Resolution, HistoryQuery: history}
 	f.MediaInfo.RunTime, f.MediaInfo.Resolution = r.MediaInfo.RunTime, r.MediaInfo.Resolution
 	return f, true

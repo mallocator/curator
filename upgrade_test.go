@@ -671,3 +671,73 @@ func TestUpgradeSearchFailingItemsLeaveSlots(t *testing.T) {
 		}
 	}
 }
+
+// useArchive sets every archive folder and a protected one, and returns a folder in each.
+func useArchive(a *App) []string {
+	a.Config.ArchiveDir, a.Config.AnimeArchiveDir, a.Config.MovieArchiveDir = "/video/Series", "/video/Anime", "/video/Movies"
+	a.Config.ProtectedDirs = []string{"/downloads/keep"}
+	return []string{"/video/Series/X", "/video/Anime/X", "/video/Movies", "/downloads/keep/X"}
+}
+
+// The apps delete the old file when they import a better one, so files in the archive are never searched for. Missing
+// items have no file to lose.
+func TestUpgradeSearchLeavesArchiveAlone(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	a := newTestApp(t)
+	var episodes, movies []map[string]any
+	files := map[string]string{} // by movie id
+	add := func(id int, dir string) {
+		e := lateEpisode(id, now, time.Duration(id)*24*time.Hour)
+		m := map[string]any{"id": id, "title": "Film", "year": 1999, "monitored": true, "isAvailable": true,
+			"hasFile": dir != "", "added": e["airDateUtc"], "qualityProfileId": 4}
+		if dir == "" {
+			e["hasFile"] = false
+			delete(e, "episodeFile")
+		} else {
+			files[strconv.Itoa(id)] = dir + "/file.mkv"
+			e["episodeFile"].(map[string]any)["path"] = dir + "/file.mkv"
+		}
+		episodes, movies = append(episodes, e), append(movies, m)
+	}
+	add(1, "/downloads/ravi/X")
+	add(2, "")
+	for i, dir := range useArchive(a) {
+		add(3+i, dir)
+	}
+	var searched []string
+	grabs := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			grabs++
+			return
+		}
+		q := r.URL.Query()
+		var out any
+		switch r.URL.Path {
+		case "/api/v3/qualityprofile":
+			out = []map[string]any{{"id": 4, "cutoffFormatScore": 200}}
+		case "/api/v3/calendar":
+			out = episodes
+		case "/api/v3/movie":
+			out = movies
+		case "/api/v3/moviefile":
+			out = []map[string]any{{"path": files[q.Get("movieId")], "customFormatScore": 100}}
+		case "/api/v3/release":
+			searched = append(searched, r.URL.RawQuery)
+			out = []arrRelease{rel("better", 500, true, 2160)}
+		default:
+			out = map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow, a.Config.UpgradeMaxSearches = 14*24*time.Hour, 20
+	a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
+	a.Sonarr, a.Radarr = NewSonarr(srv.URL, "k"), NewArr(srv.URL, "k")
+	a.UpgradeSearch()
+	sort.Strings(searched)
+	if got := strings.Join(searched, " "); got != "episodeId=1 episodeId=2 movieId=1 movieId=2" || grabs != 4 {
+		t.Errorf("searched %q, %d grabs, want only the download (1) and the missing one (2) of each app", got, grabs)
+	}
+}

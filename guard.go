@@ -8,7 +8,8 @@ import (
 )
 
 // The archive (Video/Series, Video/Anime, Video/Movies) belongs to the owner: nothing automatic deletes or moves files
-// there. inArchive names the archive directory or PROTECTED_DIRS entry that contains path; routing skips those items.
+// there. inArchive names the archive directory or PROTECTED_DIRS entry that contains path; routing, the
+// upgrade search, import checks and better versions leave those items alone (an upgrade deletes the old file).
 func (a *App) inArchive(path string) (dir string, ok bool) {
 	for _, d := range append([]string{a.Config.ArchiveDir, a.Config.AnimeArchiveDir, a.Config.MovieArchiveDir}, a.Config.ProtectedDirs...) {
 		if d != "" && within(filepath.Clean(path), d) {

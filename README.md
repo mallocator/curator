@@ -148,7 +148,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
    Jellyfin played movies) and files playing in Jellyfin/Plex are skipped (while one of them doesn't answer: every item
-   that has a file; missing ones are still searched); at most `UPGRADE_MAX_SEARCHES` per run.
+   that has a file; missing ones are still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders
+   or `PROTECTED_DIRS` are never searched for, because the app deletes the old file when it imports a better one.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
    schedule; the other app's are searched as usual. When one doesn't answer the search or the grab for an item, that
    item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual
@@ -156,7 +157,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
    the grab it came from marked failed, so the app blocklists it and searches again; a newer grab still downloading is
-   left alone, and a movie file imported by hand marks none. Each release group's measured MB/min (last 20 files) is
+   left alone, and a movie file imported by hand marks none. For a file in the archive folders or `PROTECTED_DIRS` no grab
+   is marked either: the replacement would delete it. Each release group's measured MB/min (last 20 files) is
    kept; the upgrade search passes over approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN`
    when the app approved another release too.
 
@@ -170,7 +172,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    first release Radarr approves that beats the best existing version (Jellyfin's archive copies and Radarr's file): a
    higher resolution, or the same at 1.5x the size. The archive step then copies it next to the old version (nothing in
    the archive is replaced) and Jellyfin merges them. A movie Radarr already has keeps its tags: without the archive tag
-   or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there. Each step
+   or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there.
+   If its file in Radarr is itself in the archive folders or `PROTECTED_DIRS`, the issue gets one comment and nothing changes. Each step
    is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr
    when its better file is imported. A download that isn't there after 3 days is given up for another search. When Seerr
    doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
@@ -190,7 +193,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside
 `ARCHIVE_DIR`, `ANIME_ARCHIVE_DIR`, `MOVIE_ARCHIVE_DIR` and `PROTECTED_DIRS`. Anything else is refused and logged.
-Archiving only copies into the archive, and per-user routing never moves anything out of it.
+Archiving only copies into the archive, and per-user routing never moves anything out of it. Sonarr and Radarr delete the
+old file when they import a better one, so curator never searches, grabs or marks a grab failed for a file in there
+(steps 10 to 12). Upgrades the apps find on their own (RSS) don't go through curator.
 
 ## Configuration
 

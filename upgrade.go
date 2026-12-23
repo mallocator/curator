@@ -27,6 +27,7 @@ import (
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
 //   - watched items (grace queue, Jellyfin played marks) and files being played are skipped (all files while
 //     Jellyfin or Plex doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
+//   - files in the archive are skipped (inArchive): the app deletes the old file when it imports a better one;
 //   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
 //   - groups whose imports measured starved (imports.go) are passed over when the app approved another release.
 
@@ -473,6 +474,9 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			Name: fmt.Sprintf("%s S%02dE%02d", e.Series.Title, e.SeasonNumber, e.EpisodeNumber), Since: aired,
 			Fallback: profiles[e.Series.QualityProfileID].Fallback}
 		if e.HasFile && e.EpisodeFile != nil {
+			if _, ok := a.inArchive(e.EpisodeFile.Path); ok {
+				continue
+			}
 			if !e.EpisodeFile.QualityCutoffNotMet && e.EpisodeFile.CustomFormatScore >= profiles[e.Series.QualityProfileID].Cutoff {
 				continue
 			}
@@ -566,6 +570,9 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 				continue
 			}
 			f := files[0]
+			if _, ok := a.inArchive(f.Path); ok {
+				continue
+			}
 			if !f.QualityCutoffNotMet && f.CustomFormatScore >= profiles[m.QualityProfileID].Cutoff {
 				continue
 			}

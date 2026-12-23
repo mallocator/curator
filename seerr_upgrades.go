@@ -26,6 +26,8 @@ import (
 //   - the archive step (movies.go) copies the download next to the old version (another resolution label) and Jellyfin
 //     merges the versions: nothing in the archive is replaced or deleted (only the owner does that). A movie that was in
 //     Radarr already and isn't marked for the archive stays there instead, and the download replaces its file;
+//   - a movie whose file in Radarr is itself in the archive gets one comment and nothing changes: the import would
+//     delete that file;
 //   - every step is a comment on the issue; it is resolved once the new version is in the archive, or for a movie that
 //     stays in Radarr once its new file is there. Without a better release the search repeats daily for
 //     SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr (a movie it added is removed again with
@@ -201,7 +203,7 @@ func pickUpgrade(rs []arrRelease, have []mediaVersion) (arrRelease, bool) {
 type seerrUpgradeRecord struct {
 	Tmdb       int       `json:"tmdb"`
 	Title      string    `json:"title,omitempty"`
-	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed, declined (episodes: nothing to do)
+	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed, declined (nothing to do)
 	RadarrID   int       `json:"radarr_id,omitempty"`
 	Added      bool      `json:"added,omitempty"`  // curator put the movie into Radarr (remove it again when giving up)
 	Remove     bool      `json:"remove,omitempty"` // finished, but the movie curator added is still to be removed
@@ -325,6 +327,12 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		return
 	}
 	rec.RadarrID, rec.Added = m.ID, rec.Added || added
+	if m.HasFile && m.MovieFile != nil {
+		if _, ok := a.inArchive(m.MovieFile.Path); ok {
+			a.declineArchived(is, rec)
+			return
+		}
+	}
 	var have []mediaVersion
 	if a.Jellyfin != nil {
 		// without the versions any release would look better; LastSearch stays, so the next run tries again
@@ -385,6 +393,18 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	a.seerrComment(is.ID, fmt.Sprintf("Downloading a better version of %s: %s (%dp, %.1f GB; current: %s). %s",
 		rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30), describeHave(best, haveAny), next))
 	metrics.Inc("curator_actions_total", "action", "seerr_upgrade_grabbed")
+}
+
+// declineArchived ends the work on a movie whose file in Radarr is in the archive.
+func (a *App) declineArchived(is seerrIssue, rec *seerrUpgradeRecord) {
+	if a.Config.DryRun {
+		log.Printf("[dry run] Seerr upgrades: would decline issue %d: %s is in the archive", is.ID, rec.Title)
+		return
+	}
+	if a.finishEpisode(is, rec, "declined", fmt.Sprintf("%s is in the archive, which I never change. Nothing was changed.", rec.Title)) {
+		log.Printf("Seerr upgrades: %s is in the archive; nothing to do for issue %d", rec.Title, is.ID)
+		rec.Remove = rec.Added
+	}
 }
 
 func describeHave(v mediaVersion, ok bool) string {

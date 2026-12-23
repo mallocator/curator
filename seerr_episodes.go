@@ -266,7 +266,7 @@ func (a *App) episodeReplaced(is seerrIssue, rec *seerrUpgradeRecord, file *Sona
 	return a.seerrResolve(is, rec, "seerr_episode_replaced", fmt.Sprintf("Done: %s has a new file (%s).", rec.Title, filepath.Base(file.Path)))
 }
 
-// finishEpisode ends the work on an issue with a comment; without the comment it stays open for the next run.
+// finishEpisode ends the work on an issue (also a movie's) with a comment; without the comment it stays open for the next run.
 func (a *App) finishEpisode(is seerrIssue, rec *seerrUpgradeRecord, stage, msg string) bool {
 	if !a.seerrComment(is.ID, msg) {
 		return false

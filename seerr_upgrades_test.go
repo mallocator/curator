@@ -783,3 +783,42 @@ func TestSeerrUpgradeCheckDryRun(t *testing.T) {
 		t.Errorf("dry run: resolved %v stage %q", env.resolved, st)
 	}
 }
+
+// Radarr would delete the archived file when it imports the better one, with or without the archive tag.
+func TestSeerrUpgradeLeavesArchivedFileAlone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path string
+		tags []int
+	}{
+		"archive folder":              {"/archive/movies/Face Off (1997).mkv", nil},
+		"archive folder, archive tag": {"/archive/movies/Face Off (1997).mkv", []int{3}},
+		"protected folder":            {"/downloads/keep/Face Off/Face Off.mkv", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			a.Config.ProtectedDirs = []string{"/downloads/keep"}
+			env.tagsCreated = []string{"archive"}
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.movies[1404] = radarrFile(1080, 8, now.Add(-90*24*time.Hour), tc.tags...)
+			env.movies[1404]["movieFile"].(map[string]any)["path"] = tc.path
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+
+			a.Config.DryRun = true
+			a.SeerrUpgrades()
+			a.Config.DryRun = false
+			env.fail = map[string]int{"POST /api/v1/issue/5/comment": http.StatusServiceUnavailable}
+			a.SeerrUpgrades() // Seerr is down: the next run comments
+			env.fail = nil
+			a.SeerrUpgrades()
+			*now = now.Add(48 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.writes) != 0 || len(env.resolved) != 0 {
+				t.Errorf("writes to Radarr %v, resolved %v, want none", env.writes, env.resolved)
+			}
+			if len(env.comments) != 1 || !strings.Contains(env.comments[0], "Face/Off (1997) is in the archive") {
+				t.Errorf("comments %v, want one", env.comments)
+			}
+		})
+	}
+}
