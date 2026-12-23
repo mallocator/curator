@@ -57,6 +57,7 @@ type fakeUpgradeEnv struct {
 	movies      map[int]map[string]any // radarr id -> movie
 	exclusions  []map[string]any
 	releases    []arrRelease
+	queue       []map[string]any // radarr's downloads
 	grabbed     []string
 	deleted     []string
 	tagsCreated []string
@@ -119,6 +120,8 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 				env.exclusions = append(env.exclusions, map[string]any{"id": 17, "tmdbId": m["tmdbId"]})
 			}
 			delete(env.movies, id)
+		case p == "/api/v3/queue":
+			write(map[string]any{"records": env.queue})
 		case p == "/api/v3/exclusions":
 			write(env.exclusions)
 		case strings.HasPrefix(p, "/api/v3/exclusions/") && r.Method == "DELETE":
@@ -194,6 +197,16 @@ func newUpgradeApp(t *testing.T, url string) (*App, *time.Time) {
 func videoIssue(id, tmdb, user int) map[string]any {
 	return map[string]any{"id": id, "issueType": 1, "status": 1, "media": map[string]any{"tmdbId": tmdb, "mediaType": "movie"},
 		"createdBy": map[string]any{"id": user, "displayName": "x"}}
+}
+
+// archivedMovie sets up issue 5 for Face/Off, which Radarr no longer has: the archive step left its exclusion.
+func archivedMovie(t *testing.T) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+	return env, a, now
 }
 
 func TestSeerrUpgradeArchivedMovie(t *testing.T) {
@@ -303,10 +316,7 @@ func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 // code. It returns with the movie still in Radarr and curator restarted.
 func endSearch(t *testing.T, closed bool, code int) (*fakeUpgradeEnv, *App, *time.Time) {
 	t.Helper()
-	env, srv := newFakeUpgradeEnv(t)
-	a, now := newUpgradeApp(t, srv.URL)
-	env.issues = []map[string]any{videoIssue(5, 754, 2)}
-	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+	env, a, now := archivedMovie(t)
 	a.SeerrUpgrades()
 	env.fail = map[string]int{"DELETE /api/v3/movie/99": code}
 	env.writes = nil
@@ -510,10 +520,7 @@ func TestSeerrUpgradeKeepsExclusionWhenAddingFails(t *testing.T) {
 		{"add", "POST /api/v3/movie", "Face/Off (1997)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env, srv := newFakeUpgradeEnv(t)
-			a, now := newUpgradeApp(t, srv.URL)
-			env.issues = []map[string]any{videoIssue(5, 754, 2)}
-			env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+			env, a, now := archivedMovie(t)
 			if tc.fail == "" {
 				a.Config.SeerrUpgradeProfile = "not in Radarr"
 			} else {
@@ -538,10 +545,7 @@ func TestSeerrUpgradeKeepsExclusionWhenAddingFails(t *testing.T) {
 }
 
 func TestSeerrUpgradeExclusionLiftedAndRestored(t *testing.T) {
-	env, srv := newFakeUpgradeEnv(t)
-	a, now := newUpgradeApp(t, srv.URL)
-	env.issues = []map[string]any{videoIssue(5, 754, 2)}
-	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+	env, a, now := archivedMovie(t)
 
 	a.SeerrUpgrades()
 	if len(env.exclusions) != 0 || env.movies[99] == nil {
@@ -559,10 +563,7 @@ func TestSeerrUpgradeExclusionLiftedAndRestored(t *testing.T) {
 func TestSeerrUpgradeLiftingExclusionFails(t *testing.T) {
 	for _, fail := range []string{"GET /api/v3/exclusions", "DELETE /api/v3/exclusions/16"} {
 		t.Run(fail, func(t *testing.T) {
-			env, srv := newFakeUpgradeEnv(t)
-			a, _ := newUpgradeApp(t, srv.URL)
-			env.issues = []map[string]any{videoIssue(5, 754, 2)}
-			env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+			env, a, _ := archivedMovie(t)
 			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
 			env.fail = map[string]int{fail: http.StatusInternalServerError}
 
@@ -1023,6 +1024,154 @@ func TestSeerrUpgradeLeavesArchivedFileAlone(t *testing.T) {
 			}
 			if len(env.comments) != 1 || !strings.Contains(env.comments[0], "Face/Off (1997) is in the archive") {
 				t.Errorf("comments %v, want one", env.comments)
+			}
+		})
+	}
+}
+
+// slowDownload grabs a release for an archived movie; the download then stands still, so curator searches again.
+func slowDownload(t *testing.T) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, a, now := archivedMovie(t)
+	env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+	a.SeerrUpgrades()
+	env.releases = nil
+	env.queue = []map[string]any{{"id": 1, "movieId": 99, "sizeleft": 5000}}
+	a.SeerrUpgrades()
+	*now = now.Add(4 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if rec := a.seerrUpgradeLog().items[5]; rec.Stage != "searching" || len(env.comments) != 2 || !strings.Contains(env.comments[1], "didn't finish") {
+		t.Fatalf("no progress for 4 days: record %+v comments %q", rec, env.comments)
+	}
+	a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil // the state survives a restart
+	return env, a, now
+}
+
+// archiveFaceOff does what the archive step does: the movie leaves Radarr and gets its exclusion.
+func archiveFaceOff(env *fakeUpgradeEnv) {
+	delete(env.movies, 99)
+	env.exclusions = []map[string]any{{"id": 17, "tmdbId": 754}}
+}
+
+func TestSeerrUpgradeArrivesAfterThreeDays(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("seen in Radarr first %v", imported), func(t *testing.T) {
+			env, a, now := slowDownload(t)
+			a.SeerrUpgrades() // searches again, finds nothing
+			env.queue = nil
+			if imported { // past SEERR_UPGRADE_DAYS too: the file is there, so it only waits for the archive step
+				f := radarrFile(2160, 24, *now, 3)
+				f["id"] = 99
+				env.movies[99], env.tagsCreated = f, []string{"archive"}
+				*now = now.Add(15 * 24 * time.Hour)
+				a.SeerrUpgrades()
+				if env.movies[99] == nil || len(env.resolved) != 0 {
+					t.Fatalf("waiting for the archive step: movies %v resolved %v", env.movies, env.resolved)
+				}
+			}
+			archiveFaceOff(env)
+			env.fail = map[string]int{"POST /api/v1/issue/5/resolved": http.StatusServiceUnavailable}
+			for range 20 {
+				*now = now.Add(24 * time.Hour)
+				a.SeerrUpgrades()
+				env.fail = nil // Seerr was down for the first run
+			}
+			if len(env.movies) != 0 || len(env.exclusions) != 1 {
+				t.Errorf("movies %v exclusions %v, want the movie left out of Radarr", env.movies, env.exclusions)
+			}
+			last := env.comments[len(env.comments)-1]
+			if len(env.resolved) != 1 || !strings.HasPrefix(last, "Done") || !strings.Contains(last, "FaceOff.2160p") {
+				t.Errorf("resolved %v comments %q", env.resolved, env.comments)
+			}
+		})
+	}
+}
+
+// A movie that stays in Radarr gets its better file after the 3 days.
+func TestSeerrUpgradeLateFileStaysInRadarr(t *testing.T) {
+	env, a, now := grabForRadarrMovie(t, nil, 2)
+	*now = now.Add(4 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	env.movies[1404] = radarrFile(2160, 24, *now, 2)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || len(env.grabbed) != 1 || !strings.HasPrefix(env.comments[len(env.comments)-1], "Done") {
+		t.Errorf("resolved %v grabbed %v comments %q", env.resolved, env.grabbed, env.comments)
+	}
+}
+
+// While Radarr's queue shows progress there is no other search and no giving up; 3 days without any end that.
+func TestSeerrUpgradeSlowDownloadKeepsGoing(t *testing.T) {
+	for _, resumed := range []bool{false, true} { // progress all along, or again after a new search started
+		t.Run(fmt.Sprintf("resumed %v", resumed), func(t *testing.T) {
+			env, a, now := slowDownload(t)
+			if !resumed {
+				env, a, now = grabForRadarrMovie(t, nil, 2)
+			}
+			id := a.seerrUpgradeLog().items[5].RadarrID
+			env.releases = []arrRelease{upRel("FaceOff.other", 2160, 30, true)}
+			comments := len(env.comments)
+			for day := range 20 {
+				env.queue = []map[string]any{{"id": 1, "movieId": id, "sizeleft": 4000 - day}}
+				a.SeerrUpgrades()
+				*now = now.Add(24 * time.Hour)
+			}
+			if len(env.grabbed) != 1 || len(env.comments) != comments || env.movies[id] == nil {
+				t.Fatalf("downloading: grabbed %v comments %q movies %v", env.grabbed, env.comments, env.movies)
+			}
+			*now = now.Add(4 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			a.SeerrUpgrades()
+			if !strings.Contains(env.comments[len(env.comments)-1], "stopped looking") {
+				t.Errorf("stood still past SEERR_UPGRADE_DAYS: comments %q", env.comments)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeNeverArrives(t *testing.T) {
+	env, a, now := slowDownload(t)
+	env.queue = nil
+	env.releases = []arrRelease{upRel("FaceOff.other", 2160, 30, true)}
+	a.SeerrUpgrades()
+	if len(env.grabbed) != 2 || env.grabbed[1] != "FaceOff.other" {
+		t.Fatalf("grabbed %v, want another release", env.grabbed)
+	}
+	*now = now.Add(15 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	if rec := a.seerrUpgradeLog().items[5]; rec.Stage != "gave_up" || len(env.movies) != 0 || len(env.exclusions) != 1 {
+		t.Errorf("record %+v movies %v exclusions %v, want it given up and restored", rec, env.movies, env.exclusions)
+	}
+}
+
+// An issue closed by hand during the new search leaves the movie in Radarr when its download goes on or arrived.
+func TestSeerrUpgradeClosedWithLateDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		late func(*fakeUpgradeEnv, time.Time)
+		keep bool
+	}{
+		{"stands still", func(*fakeUpgradeEnv, time.Time) {}, false},
+		{"goes on", func(env *fakeUpgradeEnv, _ time.Time) { env.queue[0]["sizeleft"] = 100 }, true},
+		{"arrived", func(env *fakeUpgradeEnv, now time.Time) {
+			f := radarrFile(2160, 24, now, 3)
+			f["id"] = 99
+			env.queue, env.movies[99] = nil, f
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, a, now := slowDownload(t)
+			tc.late(env, *now)
+			env.issues = nil
+			env.fail = map[string]int{"GET /api/v3/queue": http.StatusServiceUnavailable}
+			a.SeerrUpgrades()
+			if len(env.deleted) != 0 {
+				t.Fatalf("queue unknown: deleted %v", env.deleted)
+			}
+			env.fail = nil
+			a.SeerrUpgrades()
+			if rec := a.seerrUpgradeLog().items[5]; (env.movies[99] != nil) != tc.keep || rec.Remove || rec.Stage != "closed" {
+				t.Errorf("movies %v record %+v, want the movie kept: %v", env.movies, rec, tc.keep)
 			}
 		})
 	}

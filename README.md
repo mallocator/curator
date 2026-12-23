@@ -210,10 +210,12 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there.
    If its file in Radarr is itself in the archive folders or `PROTECTED_DIRS`, the issue gets one comment and nothing changes. Each step
    is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr
-   when its better file is imported. A download that isn't there after 3 days is given up for another search. When Seerr
+   when its better file is imported. A download that isn't there after 3 days makes way for another search, unless Radarr's
+   queue shows that it made progress within the last 3 days; that also holds off giving up. One that arrives later still
+   counts: the issue is resolved as usual, and a movie that left Radarr isn't added again. When Seerr
    doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
    restores Radarr (once Seerr has taken the comment that says so); closing the issue stops it too. A movie it added is removed from Radarr again with its import
-   exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie. When Jellyfin can't say which versions exist, nothing is grabbed.
+   exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie or its download arrived or still makes progress. When Jellyfin can't say which versions exist, nothing is grabbed.
    Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
 

@@ -29,15 +29,16 @@ import (
 // blocklisting and grabbed again every sweep (12 and 21 times); now they are rejected and blocklisted.
 
 type queueItem struct {
-	ID             int    `json:"id"`
-	Title          string `json:"title"`
-	DownloadID     string `json:"downloadId"`
-	Protocol       string `json:"protocol"`
-	TrackedState   string `json:"trackedDownloadState"`
-	OutputPath     string `json:"outputPath"`
-	SeriesID       int    `json:"seriesId"`  // Sonarr
-	EpisodeID      int    `json:"episodeId"` // Sonarr
-	MovieID        int    `json:"movieId"`   // Radarr
+	ID             int     `json:"id"`
+	Title          string  `json:"title"`
+	DownloadID     string  `json:"downloadId"`
+	Protocol       string  `json:"protocol"`
+	TrackedState   string  `json:"trackedDownloadState"`
+	OutputPath     string  `json:"outputPath"`
+	SeriesID       int     `json:"seriesId"`  // Sonarr
+	EpisodeID      int     `json:"episodeId"` // Sonarr
+	MovieID        int     `json:"movieId"`   // Radarr
+	SizeLeft       float64 `json:"sizeleft"`  // bytes
 	StatusMessages []struct {
 		Messages []string `json:"messages"`
 	} `json:"statusMessages"`

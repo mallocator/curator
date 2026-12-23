@@ -1,7 +1,7 @@
 {
   "pattern": "*.go",
   "minTokens": 70,
-  "threshold": 0.33,
+  "threshold": 0.22,
   "reporters": ["ai"],
   "gitignore": true
 }
