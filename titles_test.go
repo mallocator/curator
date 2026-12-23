@@ -60,6 +60,8 @@ func TestShowsWithTheSameName(t *testing.T) {
 		"other non-Latin alternate title":     {[]testShow{{title: "Dark", alt: "ダーク", tag: 7}}, "進撃の巨人", ""},
 		"non-Latin names with the same digit": {[]testShow{{title: "ワンピース 2", tag: 7}}, "進撃の巨人 2", ""},
 		"same non-Latin name":                 {[]testShow{{title: "Attack on Titan", alt: "進撃の巨人", tag: 7}, {title: "Dark", alt: "ダーク", tag: 7}}, "進撃の巨人", "Attack on Titan"},
+		"& written as and":                    {[]testShow{{title: "Love & Death", tag: 7}}, "Love and Death", "Love & Death"},
+		"accent left out":                     {[]testShow{{title: "Pokémon", tag: 7}}, "Pokemon", "Pokémon"},
 		"names of symbols only":               {[]testShow{{title: "???", tag: 7}}, "!!!", ""},
 	} {
 		for _, reversed := range []bool{false, true} {
@@ -173,6 +175,7 @@ func TestArchiveShowDirSameName(t *testing.T) {
 		"the one without":                 {[]string{"One Piece", "One Piece (2023)"}, "One Piece", 1999, true, "One Piece"},
 		"may be the other show's":         {[]string{"One Piece"}, "One Piece (2023)", 2023, true, "One Piece (2023)"},
 		"two folders fit, year not known": {[]string{"One Piece (1999)", "One Piece (2023)"}, "One Piece", 0, false, "One Piece"},
+		"folder with and for &":           {[]string{"Love and Death"}, "Love & Death", 2023, false, "Love and Death"},
 		"other non-Latin name":            {[]string{"ワンピース"}, "進撃の巨人", 0, false, "進撃の巨人"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -238,6 +241,17 @@ func TestFileSearchKeepsSameNamedShowsApart(t *testing.T) {
 		"listed without year, other show":   {[]testShow{{title: "One Piece", year: 1999}}, []string{"One Piece"}, []string{plain, dated}, "One Piece (2023)", nil},
 		"listed without year, only show":    {[]testShow{{title: "One Piece (2023)", year: 2023}}, []string{"One Piece"}, []string{dated}, "One Piece (2023)", []string{dated}},
 		"non-Latin file name":               {nil, []string{"進撃の巨人"}, []string{"進撃の巨人.S01E01.mkv", "ワンピース.S01E01.mkv", "S01E01.mkv"}, "進撃の巨人", []string{"進撃の巨人.S01E01.mkv"}},
+		"& written as and":                  {nil, []string{"Love & Death"}, []string{"Love.and.Death.S01E01.1080p.mkv", "Love.and.Death.2023.S01E01.mkv"}, "Love & Death (2023)", []string{"Love.and.Death.2023.S01E01.mkv"}},
+		"& left out":                        {nil, []string{"Love & Death"}, []string{"Love.Death.S01E01.mkv"}, "Love & Death", []string{"Love.Death.S01E01.mkv"}},
+		"& left out by the server":          {nil, []string{"Love & Death"}, []string{"Love.Death.S01E01.mkv"}, "Love Death", []string{"Love.Death.S01E01.mkv"}},
+		"& in the file name only":           {nil, []string{"Love and Death"}, []string{"Love & Death S01E01.mkv"}, "Love and Death", []string{"Love & Death S01E01.mkv"}},
+		"& in the folder name":              {nil, []string{"Love and Death"}, []string{"Love & Death S01/S01E01.mkv"}, "Love & Death", []string{"Love & Death S01/S01E01.mkv"}},
+		"and is part of the name":           {nil, []string{"Love and Death"}, []string{"Love.Death.S01E01.mkv"}, "Love and Death", nil},
+		"longer name with &":                {nil, []string{"Love & Death"}, []string{"Love.and.Death.and.Robots.S01E01.mkv", "Love.Android.Death.S01E01.mkv"}, "Love & Death", nil},
+		"accent left out":                   {nil, []string{"Pokémon"}, []string{"Pokemon.S01E01.1080p.mkv", "Pokemon.Origins.S01E01.mkv"}, "Pokémon", []string{"Pokemon.S01E01.1080p.mkv"}},
+		"accent as a combining mark":        {nil, []string{"Pokemon"}, []string{"Poke\u0301mon.S01E01.mkv"}, "Pokémon", []string{"Poke\u0301mon.S01E01.mkv"}},
+		"marks of other scripts count":      {nil, []string{"и\u0306"}, []string{"и.S01E01.mkv"}, "и\u0306", nil},
+		"& and and, two shows":              {[]testShow{{title: "Love and Death", year: 1975}}, []string{"Love & Death (2023)"}, []string{"Love.and.Death.S01E01.mkv"}, "Love & Death (2023)", nil},
 		"show name in the folder, own year": {nil, []string{"One Piece"}, []string{"One Piece (2023) S01/S01E01.mkv", "One Piece (1999) S01/S01E01.mkv"}, "One Piece (2023)", []string{"One Piece (2023) S01/S01E01.mkv"}},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -52,6 +52,50 @@ func isTitleRune(r rune) bool {
 	return (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) && (r < 0x02B0 || r > 0x02FF)
 }
 
+// sameShow reports whether two show names without their years are the same. Release names leave accents out, and write
+// "&" as "and" or leave it out too. An "and" in a name counts: "Love and Death" isn't "Love Death", "Love & Death" is
+// either. Only for shows: accounts "rené" and "rene" are two people, so normalizeTitle keeps accents.
+func sameShow(a, b string) bool {
+	x, y := showSpellings(a), showSpellings(b)
+	return x[0] == y[0] || x[1] == y[1]
+}
+
+// showSpellings returns a show name's titleLetters without accents, first with "&" left out, then with it as "and".
+func showSpellings(s string) [2]string {
+	s = foldAccents(s)
+	return [2]string{titleLetters(s), titleLetters(strings.ReplaceAll(s, "&", " and "))}
+}
+
+// accents writes lowercase Latin letters the way release names do.
+var accents = strings.NewReplacer(
+	"à", "a", "á", "a", "â", "a", "ã", "a", "ä", "a", "å", "a", "ā", "a", "ă", "a", "ą", "a", "æ", "ae",
+	"ç", "c", "ć", "c", "ĉ", "c", "ċ", "c", "č", "c", "ď", "d", "đ", "d", "ð", "d",
+	"è", "e", "é", "e", "ê", "e", "ë", "e", "ē", "e", "ĕ", "e", "ė", "e", "ę", "e", "ě", "e",
+	"ĝ", "g", "ğ", "g", "ġ", "g", "ģ", "g", "ĥ", "h", "ħ", "h",
+	"ì", "i", "í", "i", "î", "i", "ï", "i", "ĩ", "i", "ī", "i", "ĭ", "i", "į", "i", "ı", "i",
+	"ĵ", "j", "ķ", "k", "ĺ", "l", "ļ", "l", "ľ", "l", "ł", "l", "ñ", "n", "ń", "n", "ņ", "n", "ň", "n",
+	"ò", "o", "ó", "o", "ô", "o", "õ", "o", "ö", "o", "ø", "o", "ō", "o", "ŏ", "o", "ő", "o", "œ", "oe",
+	"ŕ", "r", "ŗ", "r", "ř", "r", "ś", "s", "ŝ", "s", "ş", "s", "š", "s", "ș", "s", "ß", "ss",
+	"ţ", "t", "ť", "t", "ț", "t", "ŧ", "t",
+	"ù", "u", "ú", "u", "û", "u", "ü", "u", "ũ", "u", "ū", "u", "ŭ", "u", "ů", "u", "ű", "u", "ų", "u",
+	"ŵ", "w", "ý", "y", "ÿ", "y", "ŷ", "y", "ź", "z", "ż", "z", "ž", "z",
+)
+
+// foldAccents lowercases s and turns accented Latin letters into plain ones, also those written as a letter and a
+// combining accent (file names from a Mac). Marks of other scripts stay: "и" and "й" are different letters.
+func foldAccents(s string) string {
+	var b strings.Builder
+	latin := false
+	for _, r := range accents.Replace(strings.ToLower(s)) {
+		if latin && r >= 0x0300 && r <= 0x036F {
+			continue
+		}
+		latin = r >= 'a' && r <= 'z'
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // sameYear picks among candidates that have the wanted name, given their years (0: not known), and returns their
 // indexes: those of the wanted year, else all of them if nothing suggests that they are different shows. With shared
 // (another show has this name) only the wanted year counts.
@@ -99,8 +143,7 @@ func seriesNames(list []*SonarrSeries) string {
 // the further shows with this name; without a match they are all those the name could mean.
 func pickSeries(all []SonarrSeries, name string) (match *SonarrSeries, others []*SonarrSeries) {
 	base, year := splitYear(name)
-	want := titleLetters(base)
-	if want == "" {
+	if base == "" {
 		return nil, nil
 	}
 	var same, exact []*SonarrSeries
@@ -114,7 +157,7 @@ func pickSeries(all []SonarrSeries, name string) (match *SonarrSeries, others []
 		named, dated := false, false
 		for _, t := range titles {
 			b, y := splitYear(t)
-			if titleLetters(b) == want {
+			if sameShow(b, base) {
 				named = true
 				dated = dated || (year != 0 && y == year)
 			}

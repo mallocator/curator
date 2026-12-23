@@ -26,7 +26,7 @@ func TestParseRelease(t *testing.T) {
 	}
 	for _, c := range cases {
 		show, s, e, ok := parseRelease(c.name)
-		if !ok || show != c.show || s != c.season || e != c.epnum {
+		if show = normalizeTitle(show); !ok || show != c.show || s != c.season || e != c.epnum {
 			t.Errorf("parseRelease(%q) = %q %d %d %v, want %q %d %d", c.name, show, s, e, ok, c.show, c.season, c.epnum)
 		}
 	}
@@ -112,6 +112,35 @@ func nameRuleApp(t *testing.T) (*App, string) {
 	a.Config.ArchiveShows = []string{"Futurama"}
 	a.Config.DeleteShows = []string{"Hell's Kitchen (US)"}
 	return a, dl
+}
+
+func TestArchiveShowWithOtherSpelling(t *testing.T) {
+	for show, file := range map[string]string{
+		"Love & Death": "Love.and.Death.S01E01.1080p.mkv",
+		"Pokémon":      "Pokemon.S01E01.1080p.mkv",
+	} {
+		a, dl := nameRuleApp(t)
+		a.Config.ArchiveShows = []string{show}
+		src := filepath.Join(dl, file)
+		writeTestFile(t, src, "episode")
+		watch(a, show, 1, 1, 25*time.Hour)
+		a.ProcessDue()
+		if data, err := os.ReadFile(filepath.Join(a.Config.ArchiveDir, show, file)); string(data) != "episode" {
+			t.Errorf("%s: archive: %q %v", show, data, err)
+		}
+		if _, err := os.Stat(src); !os.IsNotExist(err) {
+			t.Errorf("%s: the download should be gone: %v", show, err)
+		}
+	}
+}
+
+// Only show names are folded: accounts decide whose files may be deleted.
+func TestAccountsWithAccentsStayApart(t *testing.T) {
+	a := newTestApp(t)
+	a.Config.Watchers = map[string]string{"rené": "1-rene"}
+	if u := a.watcherUser("rene"); u != "" {
+		t.Errorf("rene is taken for %s", u)
+	}
 }
 
 func TestArchiveShowByName(t *testing.T) {
@@ -265,6 +294,8 @@ func TestReleaseShowName(t *testing.T) {
 		ok            bool
 	}{
 		{"badmonkey2024", "badmonkey", 2024, true},
+		{"love and death 2023", "Love & Death", 2023, true},
+		{"love death 2023", "Love & Death", 2023, true},
 		{"badmonkey2024", "bad", 0, false},
 		{"lucky", "lucky", 0, true},
 		{"1883", "1883", 0, true},

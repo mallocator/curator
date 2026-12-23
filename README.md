@@ -39,6 +39,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      details may follow the name there, else the file is kept);
      archive moves it to `ARCHIVE_DIR/<show>/` keeping its name (minus a Sonarr quality suffix). These name rules also apply to a show Sonarr
      knows but has no file or tag for (e.g. added by an import list while an RSS rule downloads it).
+   - Show names are compared without punctuation and accents, since release names leave them out: `Pokémon` finds
+     `Pokemon.S01E01`. `Love & Death` finds `Love.and.Death.S01E01` and `Love.Death.S01E01`; `Love and Death` doesn't find the latter.
    - **Shows with the same name** ("One Piece" and "One Piece (2023)") are told apart by the year in the name, in
      Sonarr, in the name rules and in file names. A year may be missing on one side if only one show has the name; two
      different years never match. So if Sonarr has another show with the name, an `ARCHIVE_SHOWS`/`DELETE_SHOWS` entry

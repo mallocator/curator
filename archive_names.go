@@ -182,7 +182,7 @@ func (a *App) archiveShowDir(root string, sr *SonarrSeries, shared bool) string 
 	var years []int
 	if entries, err := os.ReadDir(root); err == nil {
 		for _, e := range entries {
-			if n, y := splitYear(e.Name()); e.IsDir() && titleLetters(n) == titleLetters(name) {
+			if n, y := splitYear(e.Name()); e.IsDir() && sameShow(n, name) {
 				dirs, years = append(dirs, e.Name()), append(years, y)
 			}
 		}

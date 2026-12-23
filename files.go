@@ -21,13 +21,13 @@ var videoExts = []string{".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".wmv"}
 // episodeToken finds "s14e10" / "s14.e10" / "14x10" in a normalized (lowercase, space-separated) name.
 var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(\d{1,2})\s?e(\d{1,3})|(\d{1,2})x(\d{2,3}))(?:\s|e\d|$)`)
 
-// parseRelease splits a release file name into a normalized show name, season and episode.
+// parseRelease splits a release file name into the show name (lowercase, space-separated), season and episode.
 func parseRelease(name string) (show string, season, episode int, ok bool) {
 	// The file extension stays: it can't match episodeToken, and in a title ("Futurama.S14E01") the last part isn't one.
 	base := strings.ToLower(name)
 	var b strings.Builder
 	for _, r := range base {
-		if isTitleRune(r) || r == '\'' {
+		if isTitleRune(r) || r == '\'' || r == '&' {
 			b.WriteRune(r)
 		} else {
 			b.WriteByte(' ')
@@ -50,7 +50,7 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 	}
 	season, _ = strconv.Atoi(s)
 	episode, _ = strconv.Atoi(e)
-	return normalizeTitle(norm[:m[0]]), season, episode, true
+	return strings.TrimSpace(norm[:m[0]]), season, episode, true
 }
 
 // releaseToken finds the episode token in an unnormalized release name, for releaseShowName.
@@ -80,18 +80,24 @@ type watchedShow struct {
 // yearOnly matches what may follow the show name in a normalized name: a release year.
 var yearOnly = regexp.MustCompile(`^(?:19|20)\d{2}$`)
 
-// releaseYear compares a file's normalized show name with the wanted one, allowing a release year after it
-// ("badmonkey2024"), which it returns (0: none).
+// releaseYear compares a file's show name with the wanted one like sameShow, allowing a release year after it
+// ("bad monkey 2024"), which it returns (0: none).
 func releaseYear(release, want string) (year int, ok bool) {
-	rest, ok := strings.CutPrefix(release, want)
-	if !ok || want == "" {
+	if want == "" {
 		return 0, false
 	}
-	if yearOnly.MatchString(rest) {
-		year, _ = strconv.Atoi(rest)
-		return year, true
+	names, wanted := showSpellings(release), showSpellings(want)
+	for i, name := range names {
+		rest, ok := strings.CutPrefix(name, wanted[i])
+		if ok && yearOnly.MatchString(rest) {
+			year, _ = strconv.Atoi(rest)
+			return year, true
+		}
+		if ok && rest == "" {
+			return 0, true
+		}
 	}
-	return 0, rest == ""
+	return 0, false
 }
 
 // What may follow the show name and year in a folder name. The first detail must be one that can't be part of a show
@@ -111,19 +117,19 @@ const (
 var folderName = regexp.MustCompile(`(?i)^(.+?)` + folderSep + folderMarker + `(?:` + folderSep + folderDetail + `)*(?:` +
 	folderSep + folderGroup + `)?(?:` + folderSep + `)?$`)
 
-// folderShowName returns the normalized show name, with its year, of a folder: "Dark (2017) S01 1080p" -> "dark2017".
+// folderShowName returns the show name, with its year, of a folder: "Dark (2017) S01 1080p" -> "Dark (2017)".
 // Any other word after the name stays in it ("Dark S01 Matter"), so the folder doesn't match the show "Dark".
 func folderShowName(folder string) string {
 	if m := folderName.FindStringSubmatch(folder); m != nil {
-		folder = m[1]
+		return m[1]
 	}
-	return titleLetters(folder)
+	return folder
 }
 
 // findEpisodeFiles returns the video files below dirs whose release name matches the show and episode. unclear are
 // those that may be, or are, of another show with the same name.
 func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, unclear []string) {
-	want := normalizeTitle(it.Series)
+	want, _ := splitYear(it.Series)
 	var found []string
 	var years []int
 	for _, dir := range dirs {
@@ -210,12 +216,12 @@ func splitSamples(it PendingItem, found []string) (episodes, samples []string) {
 // applyByName handles a show listed in ARCHIVE_SHOWS or DELETE_SHOWS. Returns handled=false if it isn't listed, or if
 // the listed names don't tell whether it is.
 func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err error) {
-	key := normalizeTitle(it.Series)
+	watched, _ := splitYear(it.Series)
 	var names, actions []string // ARCHIVE_SHOWS first: it wins
 	var years []int
 	list := func(shows []string, action string) {
 		for _, s := range shows {
-			if n, y := splitYear(s); titleLetters(n) == key {
+			if n, y := splitYear(s); sameShow(n, watched) {
 				names, actions, years = append(names, s), append(actions, action), append(years, y)
 			}
 		}
