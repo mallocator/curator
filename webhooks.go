@@ -43,6 +43,8 @@ type App struct {
 
 	merges     *mergeLog // archived movies to merge in Jellyfin once it has scanned them (movies.go)
 	mergesOnce sync.Once
+
+	dryRunLogged map[string]bool // queue keys whose action a dry run has logged (policy.go); only ProcessDue uses it
 }
 
 func (a *App) now() time.Time {

@@ -255,6 +255,7 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 // While one of them is playing, or may be, all wait for a later check. Samples are never archived; they are deleted with
 // the last of the episode's videos, and without one a sample stays when archiving.
 // It returns errNotOwner if one stays because its owner hasn't watched it; the others are handled all the same.
+// A dry run logs what it would do and returns errDryRun, which keeps the item queued until DRY_RUN is off.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
 	if len(files) > 0 {
@@ -279,6 +280,7 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			}
 		}
 	}
+	var would []string // logged after the loop: an error on a later file repeats the check
 	for i, f := range files {
 		if err := a.deletable(f); err != nil {
 			log.Printf("%s: refusing to %s: %v", it, action, err)
@@ -301,9 +303,9 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 				extra = samples
 			}
 			if a.Config.DryRun {
-				log.Printf("[dry run] %s: would move %s to %s", it, f, dst)
+				would = append(would, fmt.Sprintf("would move %s to %s", f, dst))
 				for _, s := range extra {
-					log.Printf("[dry run] %s: would delete the sample %s", it, s)
+					would = append(would, "would delete the sample "+s)
 				}
 				continue
 			}
@@ -312,7 +314,7 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			}
 		} else {
 			if a.Config.DryRun {
-				log.Printf("[dry run] %s: would delete %s", it, f)
+				would = append(would, "would delete "+f)
 				continue
 			}
 			var size int64
@@ -326,6 +328,12 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			metrics.Inc("curator_actions_total", "action", "file_deleted")
 			metrics.Add("curator_freed_bytes_total", float64(size))
 		}
+	}
+	for _, w := range would {
+		log.Printf("[dry run] %s: %s", it, w)
+	}
+	if len(would) > 0 {
+		return errDryRun // before errNotOwner: the files it would handle are handled once DRY_RUN is off
 	}
 	return kept
 }

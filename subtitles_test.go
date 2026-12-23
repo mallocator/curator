@@ -157,6 +157,7 @@ func TestDeleteAndDryRunLeaveSubtitles(t *testing.T) {
 	a.Config.DryRun = true
 	watch(a, "Futurama", 14, 10, 25*time.Hour)
 	a.ProcessDue()
+	a.Queue.Remove(a.Queue.Items()[0]) // else it is archived once dry run is off
 	a.Config.DryRun = false
 	watch(a, "Hell's Kitchen (US)", 25, 1, 25*time.Hour)
 	a.ProcessDue()

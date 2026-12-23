@@ -260,7 +260,7 @@ Accepted values:
 | `STATE_FILE` | `/data/pending.json` | Grace-period queue |
 | `GRACE_PERIOD` | `24h` | Time between watching and acting; `0` acts at the next check |
 | `CHECK_INTERVAL` | `5m` | How often due episodes and movies are processed; at least `1s` (`0` stops the start, it doesn't disable the check) |
-| `DRY_RUN` | `false` | Log what would happen, change nothing |
+| `DRY_RUN` | `false` | Log what would happen, change nothing. Watched items stay queued, each logged once per start, and are handled once it is off |
 | `SONARR_URL`, `SONARR_API_KEY` | | Enables the Sonarr rules |
 | `DELETE_TAG`, `ARCHIVE_TAG` | `delete-after-watch`, `archive` | Sonarr tag labels; case doesn't matter |
 | `ARCHIVE_DIR` | `/archive` | Archive root |

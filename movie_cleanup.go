@@ -115,7 +115,7 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 	}
 	if a.Config.DryRun {
 		log.Printf("[dry run] %s: would delete %s and remove the movie from Radarr with an exclusion", it, path)
-		return true, nil
+		return false, errDryRun
 	}
 	if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=true&addImportExclusion=true", m.ID), nil, nil); err != nil {
 		return false, err

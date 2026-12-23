@@ -14,12 +14,26 @@ import (
 // (errNoSuchUser) or a Jellyfin favourite can't be told apart (errUnclearFavorite) don't count.
 const maxAttempts = 24
 
+// errDryRun keeps a queue entry whose action a dry run only logged: it is carried out once DRY_RUN is off.
+var errDryRun = errors.New("dry run")
+
 func logf(format string, args ...any) { log.Printf(format, args...) }
 
-// ProcessDue applies the house rules to every queued episode whose grace period has passed.
+// ProcessDue applies the house rules to every queued item whose grace period has passed. A dry run logs what it would do
+// with an item once (again after a restart) and leaves it queued.
 func (a *App) ProcessDue() {
 	for _, it := range a.Queue.Due(a.now(), a.Config.GracePeriod) {
+		if a.Config.DryRun && a.dryRunLogged[it.Key()] {
+			continue
+		}
 		done, err := a.apply(it)
+		if errors.Is(err, errDryRun) {
+			if a.dryRunLogged == nil {
+				a.dryRunLogged = map[string]bool{}
+			}
+			a.dryRunLogged[it.Key()] = true
+			continue
+		}
 		if errors.Is(err, errOwnerWait) || errors.Is(err, errPlaying) {
 			continue // the owner watched it recently, or it's playing: due later, not a failure
 		}
@@ -181,7 +195,7 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 		dst := archiveDst(file.Path)
 		if a.Config.DryRun {
 			log.Printf("[dry run] %s: would copy %s to %s, then delete it in Sonarr", it, file.Path, dst)
-			return true, nil
+			return false, errDryRun
 		}
 		files, err := archiveEpisode(file.Path, dst, file.Size)
 		if err != nil {
@@ -190,7 +204,7 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 		log.Printf("%s: archived to %s (%d file(s))", it, dst, len(files))
 	} else if a.Config.DryRun {
 		log.Printf("[dry run] %s: would delete %s in Sonarr", it, file.Path)
-		return true, nil
+		return false, errDryRun
 	}
 
 	if err := a.deletable(file.Path); err != nil {

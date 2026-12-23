@@ -267,6 +267,33 @@ func TestDryRunChangesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.Config.ArchiveDir, "Futurama")); !os.IsNotExist(err) {
 		t.Fatal("dry run must not archive")
 	}
+	wantHandledAfterDryRun(t, a, 2)
+	if len(fs.deleted) != 2 {
+		t.Fatalf("after the dry run: deleted %v, want both episodes", fs.deleted)
+	}
+}
+
+// wantHandledAfterDryRun runs more dry checks than an item has attempts: all items stay queued without attempts and are
+// logged once. Then it switches DRY_RUN off and wants the next check to empty the queue.
+func wantHandledAfterDryRun(t *testing.T, a *App, items int) {
+	t.Helper()
+	a.dryRunLogged = nil // as after a restart: earlier checks don't count
+	logs := captureLog(t)
+	checkOften(a)
+	queued := a.Queue.Items()
+	if len(queued) != items {
+		t.Fatalf("dry run: queue %+v, want %d item(s)", queued, items)
+	}
+	for _, it := range queued {
+		if n := strings.Count(logs.String(), "[dry run] "+it.String()+":"); n != 1 || it.Attempts != 0 {
+			t.Errorf("%s: logged %d times, %d attempts; want once and none", it, n, it.Attempts)
+		}
+	}
+	a.Config.DryRun = false
+	a.ProcessDue()
+	if left := a.Queue.Items(); len(left) != 0 {
+		t.Fatalf("after the dry run: queue %+v", left)
+	}
 }
 
 func TestQueueSurvivesRestart(t *testing.T) {

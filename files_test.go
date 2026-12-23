@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -196,13 +197,45 @@ func TestNameRulesDryRun(t *testing.T) {
 	a.Config.DryRun = true
 	src := filepath.Join(dl, "futurama.s14e10.mkv")
 	os.WriteFile(src, []byte("x"), 0644)
+	del := filepath.Join(dl, "Hells.Kitchen.US.S25E01.mkv")
+	os.WriteFile(del, []byte("x"), 0644)
 	watch(a, "Futurama", 14, 10, 25*time.Hour)
+	watch(a, "Hell's Kitchen (US)", 25, 1, 25*time.Hour)
 	a.ProcessDue()
-	if _, err := os.Stat(src); err != nil {
-		t.Fatal("dry run must not move")
+	for _, f := range []string{src, del} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatal("dry run must not move or delete")
+		}
 	}
 	if _, err := os.Stat(filepath.Join(a.Config.ArchiveDir, "Futurama")); !os.IsNotExist(err) {
 		t.Fatal("dry run must not archive")
+	}
+	wantHandledAfterDryRun(t, a, 2)
+	for _, f := range []string{src, del} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("after the dry run: %s is still there", f)
+		}
+	}
+}
+
+// Two copies of an episode, one in the folder of a user whose grace period still runs: the item waits, and the dry run
+// logs the other copy once, with the first check at which both are due.
+func TestNameRulesDryRunLogsOnceWhileOwnerWaits(t *testing.T) {
+	a, dl := nameRuleApp(t)
+	a.Config.DryRun = true
+	a.Config.UserFolders = map[string]string{"1-mallox": filepath.Join(dl, "ravi")}
+	a.Config.Watchers = houseWatchers
+	writeFiles(t, dl, map[string]string{"Hells.Kitchen.US.S25E01.mkv": "x"})
+	writeFiles(t, filepath.Join(dl, "ravi"), map[string]string{"Hells.Kitchen.US.S25E01.mkv": "x"})
+	watchBy(a, "Alice", "Hell's Kitchen (US)", 25, 1, 25*time.Hour)
+	watchBy(a, "mallox", "Hell's Kitchen (US)", 25, 1, time.Hour)
+	logs := captureLog(t)
+	checkOften(a)
+	later := a.now().Add(24 * time.Hour)
+	a.Now = func() time.Time { return later }
+	checkOften(a)
+	if n := strings.Count(logs.String(), "[dry run]"); n != 2 {
+		t.Errorf("want one line per copy, got %d:\n%s", n, logs)
 	}
 }
 

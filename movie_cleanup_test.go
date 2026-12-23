@@ -190,6 +190,10 @@ func TestMovieDeletionDryRun(t *testing.T) {
 	if f.deletedIDs() != "" {
 		t.Fatalf("dry run deleted %q", f.deletedIDs())
 	}
+	wantHandledAfterDryRun(t, a, 1)
+	if f.deletedIDs() != "1" {
+		t.Fatalf("after the dry run: deleted %q, want Runner (1)", f.deletedIDs())
+	}
 }
 
 func TestMovieWebhooksCarryTmdb(t *testing.T) {
