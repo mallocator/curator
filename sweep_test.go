@@ -63,6 +63,11 @@ func newFakeQbt(t *testing.T, torrents []Torrent, files map[string][]TorrentFile
 		}
 	}))
 	t.Cleanup(srv.Close)
+	for i := range torrents {
+		if torrents[i].SavePath == "" {
+			torrents[i].SavePath = "/downloads" // qBittorrent always reports one
+		}
+	}
 	return f, srv
 }
 

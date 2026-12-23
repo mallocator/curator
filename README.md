@@ -222,6 +222,8 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 - **Numbers**: whole numbers such as `5`.
 - **`USER_FOLDERS` and `WATCHERS`**: `name=value` entries separated by commas. An entry without `=`, or with nothing
   before or after it (a folder of just `/` counts as nothing), stops the start; stray commas don't.
+- **`DELETE_ROOTS`**: one or more folders separated by commas. A value that names no folder, such as just `,` or a
+  space, stops the start; stray commas next to a folder don't.
 
 | Variable | Default | |
 |---|---|---|

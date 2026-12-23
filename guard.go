@@ -27,7 +27,7 @@ func (a *App) deletable(path string) error {
 		return fmt.Errorf("%s is in the archive (%s), which only the owner changes", p, d)
 	}
 	if len(a.Config.DeleteRoots) == 0 {
-		return nil
+		return fmt.Errorf("%s: DELETE_ROOTS names no folder, so curator deletes nowhere", p)
 	}
 	for _, r := range a.Config.DeleteRoots {
 		if within(p, r) {

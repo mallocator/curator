@@ -23,7 +23,8 @@ func newTestApp(t *testing.T) *App {
 	now := time.Date(2026, 10, 5, 20, 0, 0, 0, time.UTC)
 	return &App{
 		Config: Config{OutputDir: filepath.Join(dir, "purge"), GracePeriod: 24 * time.Hour,
-			DeleteTag: "delete-after-watch", ArchiveTag: "archive", ArchiveDir: filepath.Join(dir, "archive")},
+			DeleteTag: "delete-after-watch", ArchiveTag: "archive", ArchiveDir: filepath.Join(dir, "archive"),
+			DeleteRoots: []string{filepath.Dir(dir), "/downloads"}}, // all temp dirs of this test, and the default
 		Queue: q,
 		Now:   func() time.Time { return now },
 	}

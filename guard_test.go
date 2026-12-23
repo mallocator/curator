@@ -53,3 +53,12 @@ func TestDeletionsOnlyBelowDeleteRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestNothingIsDeletableWithoutDeleteRoots(t *testing.T) {
+	a := &App{}
+	for _, p := range []string{"/downloads/ravi/tv/x.mkv", "/etc/x"} {
+		if a.deletable(p) == nil {
+			t.Errorf("%s should be refused", p)
+		}
+	}
+}

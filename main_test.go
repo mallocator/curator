@@ -123,3 +123,21 @@ func TestBadMapEntriesStopTheStart(t *testing.T) {
 		})
 	}
 }
+
+// Without a folder nothing would say where curator may delete; unset or empty means the default.
+func TestDeleteRoots(t *testing.T) {
+	for value, want := range map[string][]string{
+		"": {"/downloads"}, "/downloads": {"/downloads"}, ",/media/a, /media/b,": {"/media/a", "/media/b"},
+	} {
+		t.Setenv("DELETE_ROOTS", value)
+		if got := mustLoadConfig(t).DeleteRoots; !slices.Equal(got, want) {
+			t.Errorf("%q: DeleteRoots = %v, want %v", value, got, want)
+		}
+	}
+	for _, value := range []string{",", " ", " , ,"} {
+		t.Setenv("DELETE_ROOTS", value)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("DELETE_ROOTS=%q", value)) {
+			t.Errorf("%q: error %v, want one naming the setting", value, err)
+		}
+	}
+}
