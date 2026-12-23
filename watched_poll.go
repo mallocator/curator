@@ -228,7 +228,18 @@ func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 	return out, nil
 }
 
-// WatchedMovies returns the movies the Plex owner account watched since the given time.
+// plexProgress tells a finished viewing from a started one: Plex sets lastViewedAt as soon as playback starts.
+type plexProgress struct {
+	ViewCount  int   `json:"viewCount"`  // finished viewings
+	ViewOffset int64 `json:"viewOffset"` // where playback stopped, in ms; Plex drops it once the item is finished
+}
+
+// finished reports whether the latest viewing was finished: a finished item with an offset is being watched again.
+func (p plexProgress) finished() bool {
+	return p.ViewCount > 0 && p.ViewOffset == 0
+}
+
+// WatchedMovies returns the movies the Plex owner account finished since the given time.
 func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
 	var sections struct {
 		MediaContainer struct {
@@ -254,8 +265,9 @@ func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
 					Title      string `json:"title"`
 					Year       int    `json:"year"`
 					LastViewed int64  `json:"lastViewedAt"`
-					PlexGUID   string `json:"guid"` // keeps "guid" (a string) out of Guid, see PlexWebhookPayload
-					Guid       []struct {
+					plexProgress
+					PlexGUID string `json:"guid"` // keeps "guid" (a string) out of Guid, see PlexWebhookPayload
+					Guid     []struct {
 						ID string `json:"id"`
 					} `json:"Guid"`
 				} `json:"Metadata"`
@@ -266,7 +278,7 @@ func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
 			return out, err
 		}
 		for _, m := range items.MediaContainer.Metadata {
-			if m.LastViewed == 0 || m.Type != "movie" {
+			if m.LastViewed == 0 || !m.finished() || m.Type != "movie" {
 				continue
 			}
 			var guids []string
@@ -280,7 +292,7 @@ func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
 	return out, nil
 }
 
-// WatchedEpisodes returns the episodes the Plex owner account (the tokenless local API) watched since the given time.
+// WatchedEpisodes returns the episodes the Plex owner account (the tokenless local API) finished since the given time.
 // Other Plex accounts are covered by the media.scrobble webhook.
 func (p *Plex) WatchedEpisodes(since time.Time) ([]polledWatch, error) {
 	var sections struct {
@@ -308,6 +320,7 @@ func (p *Plex) WatchedEpisodes(since time.Time) ([]polledWatch, error) {
 					Season     int    `json:"parentIndex"`
 					Episode    int    `json:"index"`
 					LastViewed int64  `json:"lastViewedAt"`
+					plexProgress
 				} `json:"Metadata"`
 			} `json:"MediaContainer"`
 		}
@@ -316,7 +329,7 @@ func (p *Plex) WatchedEpisodes(since time.Time) ([]polledWatch, error) {
 			return out, err
 		}
 		for _, m := range items.MediaContainer.Metadata {
-			if m.LastViewed == 0 || m.Series == "" {
+			if m.LastViewed == 0 || !m.finished() || m.Series == "" {
 				continue
 			}
 			out = append(out, polledWatch{Source: "plex", User: "owner", ItemID: m.RatingKey, Series: m.Series,

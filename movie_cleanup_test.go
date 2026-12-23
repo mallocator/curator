@@ -243,7 +243,7 @@ func TestPlexWatchedMoviesWithGuidString(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"MediaContainer": map[string]any{"Metadata": []map[string]any{
 			{"ratingKey": "7", "type": "movie", "title": "Genius", "year": 2016, "lastViewedAt": now.Add(-time.Hour).Unix(),
-				"guid": "plex://movie/5d776", "Guid": []map[string]string{{"id": "imdb://tt1"}, {"id": "tmdb://339397"}}},
+				"viewCount": 1, "guid": "plex://movie/5d776", "Guid": []map[string]string{{"id": "imdb://tt1"}, {"id": "tmdb://339397"}}},
 		}}})
 	}))
 	defer px.Close()

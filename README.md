@@ -13,7 +13,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    **Watched poll** (every `WATCHED_POLL_INTERVAL`): webhooks get lost (a client reports a wrong stop position, the
    container restarts), so curator also asks the servers which episodes are *marked* watched: every Jellyfin user,
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't
-   seen are queued with their watch time; an episode marked watched by hand counts too. A mark that is already older than `WATCHED_MAX_AGE` when it first appears was synced from the other server (WatchState copies the original date, and has copied wrong marks) and is only logged. Safeguards: the first run
+   seen are queued with their watch time; an episode marked watched by hand counts too. On Plex only a
+   finished viewing counts: an item stopped halfway, also when watching it again, waits until it is finished. A mark that is already older than `WATCHED_MAX_AGE` when it first appears was synced from the other server (WatchState copies the original date, and has copied wrong marks) and is only logged. Safeguards: the first run
    only records the current marks, and more than `WATCHED_BURST_MAX` new marks in one poll (a mass sync, e.g. by
    WatchState) are logged as held instead of queued (`curator_watched_poll_held_total`). Known marks are kept in
    `WATCHED_SEEN_FILE`.

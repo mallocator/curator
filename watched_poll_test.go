@@ -53,7 +53,7 @@ func jfEpisode(id, series string, s, e int, at time.Time) map[string]any {
 
 func plexEpisode(rk, series string, s, e int, at time.Time) map[string]any {
 	return map[string]any{"ratingKey": rk, "title": "Ep", "grandparentTitle": series, "parentIndex": s, "index": e, "lastViewedAt": at.Unix(),
-		"guid": "plex://episode/" + rk} // Plex sends "guid" (string) on every item
+		"viewCount": 1, "guid": "plex://episode/" + rk} // Plex sends "guid" (string) on every item
 }
 
 func pollApp(t *testing.T, jf, px *httptest.Server, now time.Time) *App {
@@ -139,5 +139,54 @@ func TestWatchedPoll(t *testing.T) {
 	a.WatchedPoll()
 	if got := queued(a); len(got) != 1 || got[0] != "Bake Off S17E03 11:50" {
 		t.Fatalf("rewatch: queued %v", got)
+	}
+}
+
+// Plex sets lastViewedAt as soon as playback starts: only a finished viewing counts, also when an earlier one was
+// finished, and an item first seen half-watched counts once it is finished.
+func TestWatchedPollSkipsUnfinishedPlexItems(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	movie := func(at time.Time) map[string]any {
+		return map[string]any{"ratingKey": "m1", "type": "movie", "title": "Runner", "year": 2026, "lastViewedAt": at.Unix(), "viewCount": 1}
+	}
+	episode := func(at time.Time) map[string]any { return plexEpisode("p1", "Scrubs", 2, 3, at) }
+	for _, kind := range []struct {
+		name string
+		item func(at time.Time) map[string]any
+	}{{"movie", movie}, {"episode", episode}} {
+		for _, earlier := range []int{0, 1} { // finished viewings before this one
+			t.Run(fmt.Sprintf("%s, %d finished before", kind.name, earlier), func(t *testing.T) {
+				f := &fakeServers{}
+				jf, px := f.start(t)
+				a := pollApp(t, jf, px, now)
+				a.Config.MovieDeleteUsers = []string{"mallox"}
+				a.WatchedPoll() // baseline
+
+				half := kind.item(now.Add(-time.Hour))
+				half["viewOffset"] = 2400000
+				delete(half, "viewCount") // Plex leaves it out at 0
+				if earlier > 0 {
+					half["viewCount"] = earlier
+				}
+				f.mu.Lock()
+				f.plex = []map[string]any{half}
+				f.mu.Unlock()
+				a.WatchedPoll()
+				if items := a.Queue.Items(); len(items) != 0 {
+					t.Fatalf("half-watched: queued %+v, want nothing", items)
+				}
+
+				// finished; the same date shows that the half-watched item wasn't recorded as seen
+				done := kind.item(now.Add(-time.Hour))
+				done["viewCount"] = earlier + 1
+				f.mu.Lock()
+				f.plex = []map[string]any{done}
+				f.mu.Unlock()
+				a.WatchedPoll()
+				if items := a.Queue.Items(); len(items) != 1 {
+					t.Fatalf("finished: queued %+v, want the %s", items, kind.name)
+				}
+			})
+		}
 	}
 }
