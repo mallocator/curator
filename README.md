@@ -29,6 +29,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      that name in the archive is never overwritten: the copy fails and the episode stays (see "When it fails"). Both tags
      unmonitor the episode before the delete, so Sonarr won't fetch it again; while that fails, the file stays.
      A file with two episodes (`S01E01-E02`) goes once either is watched, and both are unmonitored.
+     A file that is already in an archive folder or in `PROTECTED_DIRS` stays as it is: not copied again, deleted or
+     unmonitored (log `already in the archive`).
      If Sonarr has no file for the episode (downloaded by an RSS rule before the show moved to Sonarr), the tag of a monitored show applies to the file found by name, as below
      (unmonitored shows, e.g. added by an import list, are left alone).
    - Shows **not in Sonarr** (e.g. downloaded by qBittorrent RSS rules) can be listed in `ARCHIVE_SHOWS` or

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -215,5 +216,53 @@ func TestArchiveSubtitlesThroughImporter(t *testing.T) {
 	})
 	if fmt.Sprint(fs.deleted) != "[21]" {
 		t.Errorf("deleted %v", fs.deleted)
+	}
+}
+
+// A watched episode whose file is in the archive already is left alone and leaves the queue at once: no second copy
+// under the archive name, nothing deleted or counted, and a dry run doesn't announce anything else.
+func TestEpisodeInArchiveIsNotCopiedAgain(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, a *App, media string){
+		"archive":       func(_ *testing.T, a *App, media string) { a.Config.ArchiveDir = media },
+		"anime archive": func(_ *testing.T, a *App, media string) { a.Config.AnimeArchiveDir = media },
+		"movie archive": func(_ *testing.T, a *App, media string) { a.Config.MovieArchiveDir = media },
+		"protected":     func(_ *testing.T, a *App, media string) { a.Config.ProtectedDirs = []string{media} },
+		"dry run":       func(_ *testing.T, a *App, media string) { a.Config.ArchiveDir, a.Config.DryRun = media, true },
+		"delete tag, dry run": func(_ *testing.T, a *App, media string) {
+			a.Config.ArchiveDir, a.Config.ArchiveTag, a.Config.DeleteTag, a.Config.DryRun = media, "other", "archive", true
+		},
+		"importer": func(t *testing.T, a *App, media string) {
+			a.Config.ArchiveDir = media
+			importer, err := newArchiveImporter(t.TempDir(), []string{media})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(importer.Close)
+			t.Setenv("ARCHIVE_IMPORT_SOCKET", serveImporter(t, importer))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, fs := appWithSonarr(t)
+			dir := futuramaFile(t, fs) // <media>/Futurama/Season 11
+			media := filepath.Dir(filepath.Dir(dir))
+			setup(t, a, media)
+			before, logs := counterValue(archivedSeries), captureLog(t)
+			watch(a, "Futurama", 11, 10, 25*time.Hour)
+			a.ProcessDue()
+			wantFiles(t, dir, map[string]string{"Futurama - S11E10 - Title WEBDL-1080p.mkv": "futurama!"})
+			wantFiles(t, filepath.Dir(dir), map[string]string{"Season 11": ""})
+			if a.Config.ArchiveDir != media {
+				wantFiles(t, a.Config.ArchiveDir, map[string]string{})
+			}
+			if len(fs.calls) != 0 || len(a.Queue.Items()) != 0 {
+				t.Errorf("Sonarr changes %v, queue %+v", fs.calls, a.Queue.Items())
+			}
+			if got := counterValue(archivedSeries); got != before {
+				t.Errorf("episode_archived %v, want %v", got, before)
+			}
+			if out := logs.String(); !strings.Contains(out, "already in the archive") || strings.Contains(out, "would ") {
+				t.Errorf("log: %s", out)
+			}
+		})
 	}
 }

@@ -94,6 +94,10 @@ func (a *App) apply(it PendingItem) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if dir, ok := a.inArchive(file.Path); ok {
+		log.Printf("%s: %s is already in the archive (%s), keeping it there", it, file.Path, dir)
+		return true, nil
+	}
 	if action == "delete" {
 		if keep, err := a.ownerKeeps(it, file.Path); keep {
 			return err == nil, err
