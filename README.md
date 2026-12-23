@@ -210,10 +210,10 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `CHECK_INTERVAL` | `5m` | How often due episodes and movies are processed |
 | `DRY_RUN` | `false` | Log what would happen, change nothing |
 | `SONARR_URL`, `SONARR_API_KEY` | | Enables the Sonarr rules |
-| `DELETE_TAG`, `ARCHIVE_TAG` | `delete-after-watch`, `archive` | Sonarr tag labels |
+| `DELETE_TAG`, `ARCHIVE_TAG` | `delete-after-watch`, `archive` | Sonarr tag labels; case doesn't matter |
 | `ARCHIVE_DIR` | `/archive` | Archive root |
 | `ANIME_ARCHIVE_DIR` | | Archive root for Sonarr series of type anime (default: `ARCHIVE_DIR`) |
-| `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go; empty disables |
+| `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go (an empty folder setting disables it); the tag's case doesn't matter |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
 | `MERGE_STATE_FILE` | `/data/merges.json` | Archived versions waiting for their merge in Jellyfin |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |

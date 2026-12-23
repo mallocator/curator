@@ -58,7 +58,7 @@ func (a *App) archiveMark(m radarrMovie) (string, error) {
 		return "", err
 	}
 	for _, id := range m.Tags {
-		if tags[id] == a.Config.MovieArchiveTag {
+		if strings.EqualFold(tags[id], a.Config.MovieArchiveTag) {
 			return "tagged " + a.Config.MovieArchiveTag, nil
 		}
 	}
@@ -288,7 +288,7 @@ func (a *App) ArchiveMovies() {
 	}
 	tagID := -1
 	for id, label := range tags {
-		if label == a.Config.MovieArchiveTag {
+		if strings.EqualFold(label, a.Config.MovieArchiveTag) {
 			tagID = id
 		}
 	}

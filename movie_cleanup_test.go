@@ -126,6 +126,22 @@ func TestWatchedMovieKept(t *testing.T) {
 	}
 }
 
+// Radarr stores its tags in lower case, whatever the setting says.
+func TestWatchedMovieArchivedWhateverTheTagsCase(t *testing.T) {
+	a, f, _ := movieApp(t)
+	a.Config.MovieArchiveTag = "Archive"
+	a.Config.MovieArchiveDir = t.TempDir()
+	watchMovie(a, "mallox", "Keeper", 2025, 222, 25*time.Hour)
+	a.ProcessDue()
+	if f.deletedIDs() != "" {
+		t.Fatalf("deleted %q instead of leaving it for the archive", f.deletedIDs())
+	}
+	a.ArchiveMovies()
+	if _, err := os.Stat(filepath.Join(a.Config.MovieArchiveDir, "Keeper (2025).mkv")); err != nil {
+		t.Errorf("not archived: %v", err)
+	}
+}
+
 func TestMovieMatchedByTitleWithoutTmdb(t *testing.T) {
 	a, f, _ := movieApp(t)
 	watchMovie(a, "mallox", "Masterplan", 2026, 0, 25*time.Hour)

@@ -103,14 +103,15 @@ func (a *App) apply(it PendingItem) (bool, error) {
 }
 
 // tagAction picks what a show's Sonarr tags ask for: "archive", "delete" or "" (neither tag set).
-// Archive wins if both tags are set: keeping is the safer choice.
+// Archive wins if both tags are set: keeping is the safer choice. Case doesn't matter: Sonarr and Radarr store tags
+// in lower case, whatever was typed.
 func tagAction(labels []string, deleteTag, archiveTag string) string {
 	action := ""
 	for _, l := range labels {
-		switch l {
-		case archiveTag:
+		switch {
+		case strings.EqualFold(l, archiveTag):
 			return "archive"
-		case deleteTag:
+		case strings.EqualFold(l, deleteTag):
 			action = "delete"
 		}
 	}

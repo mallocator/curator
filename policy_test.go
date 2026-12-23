@@ -304,6 +304,9 @@ func TestTagAction(t *testing.T) {
 		if got := tagAction(tc.labels, "delete-after-watch", "archive"); got != tc.want {
 			t.Errorf("tagAction(%q) = %q, want %q", tc.labels, got, tc.want)
 		}
+		if got := tagAction(tc.labels, "Delete-After-Watch", "Archive"); got != tc.want { // Sonarr's labels are lower case
+			t.Errorf("tagAction(%q) with capitals in the settings = %q, want %q", tc.labels, got, tc.want)
+		}
 	}
 }
 
