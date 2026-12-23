@@ -80,10 +80,12 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      exclusions count as handled.
    - Auth: Simkl OAuth2 token file (`SIMKL_TOKEN_FILE`, from a one-time device login), renewed with its refresh
      token a day before it expires.
-6. **Torrent sweep** (formerly qbittorrent-cleaner): every `SWEEP_INTERVAL`, completed torrents whose files
-   are gone are removed from qBittorrent. It checks each torrent's own save path, skips categories managed by
-   Sonarr/Radarr, and refuses to run if the downloads share looks unmounted or if more than `SWEEP_MAX_REMOVE`
-   torrents, and over half of them, look deleted at once.
+6. **Torrent sweep** (formerly qbittorrent-cleaner): every `SWEEP_INTERVAL`, completed torrents whose videos
+   are all gone are removed from qBittorrent, with whatever else is left of them (`.nfo`, subtitles). A season pack
+   stays until its last episode is gone; a torrent without a video stays until all its files are gone. Files not
+   selected for download don't count, and a file that can't be checked counts as still there. It checks each
+   torrent's own save path, skips categories managed by Sonarr/Radarr, and refuses to run if the downloads share
+   looks unmounted or if more than `SWEEP_MAX_REMOVE` torrents, and over half of them, look deleted at once.
 7. **Movies into the archive**: a Radarr movie tagged `MOVIE_ARCHIVE_TAG` (default `archive`), or marked as favourite
    (♥) in Jellyfin by one of `JELLYFIN_ARCHIVE_USERS`, is copied with its
    subtitles into `MOVIE_ARCHIVE_DIR` (one flat folder), then deleted in Radarr with its download files and an import

@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Sweep removes completed torrents whose downloaded files are gone, e.g. after an episode was deleted
-// from Plex or Jellyfin. Paths are qBittorrent's own save paths, so curator must mount the downloads
+// Sweep removes completed torrents whose videos are all gone, e.g. after the last episode of a season pack was
+// deleted (contentGone). Removing a torrent deletes whatever is left of its files. Paths are qBittorrent's own save paths, so curator must mount the downloads
 // share at the same path as the qBittorrent container (/downloads).
 func (a *App) Sweep() {
 	root := filepath.Clean(a.Config.SweepRoot)
@@ -46,15 +46,9 @@ func (a *App) Sweep() {
 			log.Printf("Sweep: files of %s: %v", t.Name, err)
 			continue
 		}
-		for _, f := range files {
-			if f.Priority == 0 {
-				continue // not selected for download
-			}
-			if _, err := os.Stat(filepath.Join(save, f.Name)); os.IsNotExist(err) {
-				gone = append(gone, t)
-				a.debugf("Sweep: %s is missing %s", t.Name, f.Name)
-				break
-			}
+		if contentGone(save, files) {
+			gone = append(gone, t)
+			a.debugf("Sweep: nothing left of %s", t.Name)
 		}
 	}
 
@@ -80,4 +74,26 @@ func (a *App) Sweep() {
 		log.Printf("Sweep: removed torrent %s (files deleted)", t.Name)
 		metrics.Inc("curator_actions_total", "action", "torrent_swept")
 	}
+}
+
+// contentGone reports whether none of a torrent's selected videos is left below save; without a selected video,
+// whether none of its selected files is. A file that can't be checked counts as still there.
+func contentGone(save string, files []TorrentFile) bool {
+	var selected, videos []string
+	for _, f := range files {
+		if f.Priority == 0 {
+			continue // not selected for download
+		}
+		selected = append(selected, f.Name)
+		if slices.Contains(videoExts, strings.ToLower(filepath.Ext(f.Name))) {
+			videos = append(videos, f.Name)
+		}
+	}
+	if len(videos) > 0 {
+		selected = videos
+	}
+	return len(selected) > 0 && !slices.ContainsFunc(selected, func(name string) bool {
+		_, err := os.Stat(filepath.Join(save, name))
+		return !os.IsNotExist(err)
+	})
 }

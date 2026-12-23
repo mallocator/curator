@@ -41,7 +41,15 @@ func newFakeQbt(t *testing.T, torrents []Torrent, files map[string][]TorrentFile
 			if r.Form.Get("deleteFiles") != "true" {
 				t.Errorf("deleteFiles = %q", r.Form.Get("deleteFiles"))
 			}
-			f.removed = append(f.removed, r.Form.Get("hashes"))
+			hash := r.Form.Get("hashes")
+			f.removed = append(f.removed, hash)
+			for _, tor := range f.torrents { // like qBittorrent, take what is left of the files along
+				if tor.Hash == hash {
+					for _, file := range f.files[hash] {
+						os.Remove(filepath.Join(tor.SavePath, file.Name))
+					}
+				}
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -99,6 +107,58 @@ func TestSweepRemovesOnlyCompletedTorrentsWithMissingFiles(t *testing.T) {
 	}
 	if fq.logins != 1 {
 		t.Errorf("logins %d", fq.logins)
+	}
+}
+
+func TestSweepRemovesATorrentOnlyWithoutItsVideos(t *testing.T) {
+	e1, e2, e3 := "Pack/Show.S01E01.mkv", "Pack/Show.S01E02.MKV", "Pack/Show.S01E03.mp4"
+	nfo, srt := "Pack/Show.nfo", "Pack/Show.S01E01.srt"
+	for _, tc := range []struct {
+		name       string
+		selected   []string
+		unselected []string
+		present    []string
+		removed    bool
+	}{
+		{name: "one of three episodes gone", selected: []string{e1, e2, e3}, present: []string{e2, e3}},
+		{name: "only the last episode left", selected: []string{e1, e2, e3, nfo}, present: []string{e3}},
+		{name: "last episode gone, nfo and subtitle left", selected: []string{e1, e2, e3, nfo, srt}, present: []string{nfo, srt}, removed: true},
+		{name: "only video gone", selected: []string{e1, nfo}, present: []string{nfo}, removed: true},
+		{name: "only the nfo and subtitle gone", selected: []string{nfo, srt, e1}, present: []string{e1}},
+		{name: "unselected video left", selected: []string{e1}, unselected: []string{e2}, present: []string{e2}, removed: true},
+		{name: "no video, one file left", selected: []string{"a.flac", "b.flac"}, present: []string{"b.flac"}},
+		{name: "no video, all files gone", selected: []string{"a.flac", "b.flac"}, removed: true},
+		{name: "no selected video, all selected files gone", selected: []string{nfo}, unselected: []string{e1}, removed: true},
+		{name: "nothing selected", unselected: []string{e1}},
+		// "blocked" is a file, so looking below it fails with "not a directory" instead of "does not exist".
+		{name: "a video can't be checked", selected: []string{e1, "blocked/Show.S01E02.mkv"}, present: []string{"blocked"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var files []TorrentFile
+			for _, f := range tc.unselected {
+				files = append(files, TorrentFile{Name: f})
+			}
+			for _, f := range tc.selected {
+				files = append(files, TorrentFile{Name: f, Priority: 1})
+			}
+			present := []string{"ravi/other.txt"}
+			for _, f := range tc.present {
+				present = append(present, "ravi/"+f)
+			}
+			a, fq := sweepApp(t, []Torrent{{Hash: "pack", Name: "Pack"}}, map[string][]TorrentFile{"pack": files}, present...)
+			a.Sweep()
+			if removed := len(fq.removed) == 1; removed != tc.removed {
+				t.Fatalf("removed %v, want removed = %v", fq.removed, tc.removed)
+			}
+			if tc.removed {
+				return
+			}
+			for _, f := range present {
+				if _, err := os.Stat(filepath.Join(a.Config.SweepRoot, f)); err != nil {
+					t.Errorf("a kept torrent lost a file: %v", err)
+				}
+			}
+		})
 	}
 }
 

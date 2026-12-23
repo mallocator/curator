@@ -6,14 +6,14 @@
 // servers' watched marks catches what the webhooks miss, including episodes marked watched by hand (watched_poll.go).
 // After a grace period, episodes of shows that Sonarr manages are handled according to the show's tags:
 //   - DELETE_TAG (default "delete-after-watch"): the episode file is deleted through Sonarr.
-//   - ARCHIVE_TAG (default "archive"): the file is copied to ARCHIVE_DIR/<show>/Season NN/, then deleted through Sonarr.
+//   - ARCHIVE_TAG (default "archive"): the file is copied to ARCHIVE_DIR/<show>/, then deleted through Sonarr.
 //
 // Both unmonitor the episode so Sonarr doesn't fetch it again. Movies in the MOVIE_DELETE_USERS folders are deleted
 // through Radarr after their owner watched them, unless they are being archived (movie_cleanup.go). Shows and movies requested through Seerr are moved into
 // their requester's folder (USER_FOLDERS, see routing.go). With Simkl configured, Seerr's blocklist and Radarr follow
 // the owner's Simkl lists (simkl.go). Shows Sonarr doesn't manage can be listed in
 // ARCHIVE_SHOWS / DELETE_SHOWS instead; their files are found in SEARCH_DIRS by release name. Separately, a
-// periodic sweep removes completed qBittorrent torrents whose files are gone (formerly qbittorrent-cleaner), and an
+// periodic sweep removes completed qBittorrent torrents whose videos are all gone (formerly qbittorrent-cleaner), and an
 // upgrade search looks for better releases of new episodes and movies (upgrade.go), measuring what arrives (imports.go).
 // /metrics serves Prometheus metrics (metrics.go).
 package main
