@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -19,15 +20,16 @@ type ruleMemory struct {
 
 // loadRuleMemory reads the memory file. Without one (first run), every movie Radarr already has unmonitored without a
 // file and every existing exclusion counts as handled: earlier versions applied the rules without remembering them.
-func loadRuleMemory(path string, radarrMovies []map[string]any, excluded map[int]bool) *ruleMemory {
+// A file that can't be read is an error: an empty memory would undo the owner's changes and overwrite the record.
+func loadRuleMemory(path string, radarrMovies []map[string]any, excluded map[int]bool) (*ruleMemory, error) {
 	m := &ruleMemory{Unmonitored: map[int]string{}, Excluded: map[int]string{}, path: path}
 	if path == "" {
-		return m
+		return m, nil
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, m); err != nil {
-			log.Printf("Simkl: reading %s: %v", path, err)
+			return nil, fmt.Errorf("reading %s: %w", path, err)
 		}
 		if m.Unmonitored == nil {
 			m.Unmonitored = map[int]string{}
@@ -35,11 +37,10 @@ func loadRuleMemory(path string, radarrMovies []map[string]any, excluded map[int
 		if m.Excluded == nil {
 			m.Excluded = map[int]string{}
 		}
-		return m
+		return m, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		log.Printf("Simkl: reading %s: %v", path, err)
-		return m
+		return nil, err // names the file
 	}
 	stamp := time.Now().Format("2006-01-02") + " (before v2.5)"
 	for _, mv := range radarrMovies {
@@ -52,7 +53,7 @@ func loadRuleMemory(path string, radarrMovies []map[string]any, excluded map[int
 	}
 	m.changed = true
 	m.save()
-	return m
+	return m, nil
 }
 
 func (m *ruleMemory) markUnmonitored(tmdb int, reason string) {

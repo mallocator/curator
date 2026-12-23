@@ -91,7 +91,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      (and is unmonitored if Radarr waits for it), so Radarr's Simkl import list doesn't fetch a second copy.
    - The collection rule acts once per movie (`SIMKL_RULES_FILE` remembers it): a movie the owner monitors again in
      Radarr, or whose exclusion they delete, stays that way. Without the file, existing unmonitored movies and
-     exclusions count as handled.
+     exclusions count as handled. When the file or Radarr's exclusions can't be read, the rule changes nothing, leaves
+     the file as it is and tries again 10 minutes later.
    - Auth: Simkl OAuth2 token file (`SIMKL_TOKEN_FILE`, from a one-time device login), renewed with its refresh
      token a day before it expires.
 6. **Torrent sweep** (formerly qbittorrent-cleaner): every `SWEEP_INTERVAL`, completed torrents whose videos

@@ -321,11 +321,66 @@ func TestRuleMemorySeedsFromRadarr(t *testing.T) {
 		{"tmdbId": float64(2), "monitored": true, "hasFile": false},
 		{"tmdbId": float64(3), "monitored": false, "hasFile": true},
 	}
-	m := loadRuleMemory(p, movies, map[int]bool{9: true})
-	if len(m.Unmonitored) != 1 || m.Unmonitored[1] == "" || m.Excluded[9] == "" {
+	m, err := loadRuleMemory(p, movies, map[int]bool{9: true})
+	if err != nil || len(m.Unmonitored) != 1 || m.Unmonitored[1] == "" || m.Excluded[9] == "" {
 		t.Fatalf("seed %+v", m)
 	}
-	if again := loadRuleMemory(p, nil, nil); again.Unmonitored[1] == "" || again.Excluded[9] == "" {
+	if again, err := loadRuleMemory(p, nil, nil); err != nil || again.Unmonitored[1] == "" || again.Excluded[9] == "" {
 		t.Fatalf("not persisted: %+v", again)
+	}
+}
+
+func TestSimklCollectionRuleSkippedWithoutItsRecords(t *testing.T) {
+	const cut = `{"unmonitored":{"105":"2026-12-01 al`
+	write := func(t *testing.T, _ *App, path string) {
+		if err := os.WriteFile(path, []byte(cut), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		breakIt func(t *testing.T, a *App, path string)
+		logged  string // what the log has to name
+		file    string // content afterwards; empty: no regular file
+	}{
+		"damaged memory": {write, "rules.json", cut},
+		"unreadable memory": {func(t *testing.T, _ *App, path string) {
+			if err := os.Mkdir(path, 0700); err != nil { // reading a directory fails, also as root
+				t.Fatal(err)
+			}
+		}, "rules.json", ""},
+		"exclusions unanswered": {func(t *testing.T, a *App, _ string) {
+			services := a.Radarr.BaseURL
+			radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v3/exclusions" && r.Method == http.MethodGet {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				http.Redirect(w, r, services+r.URL.Path, http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(radarr.Close)
+			a.Radarr = NewArr(radarr.URL, "k")
+		}, "exclusions", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, fsvc, _ := simklApp(t, time.Now())
+			a.Config.SimklRulesFile = filepath.Join(t.TempDir(), "rules.json")
+			tc.breakIt(t, a, a.Config.SimklRulesFile)
+			logs := captureLog(t)
+			if a.SimklSync() {
+				t.Error("SimklSync returned true, want false (retry soon)")
+			}
+			if len(fsvc.moviePuts)+len(fsvc.exclusions) != 0 {
+				t.Errorf("collection rule ran: puts %v exclusions %v", fsvc.moviePuts, fsvc.exclusions)
+			}
+			if len(fsvc.posted) != 2 || len(fsvc.deleted) != 4 {
+				t.Errorf("Seerr's blocklist not synced: blocklisted %v, unblocked %v", fsvc.posted, fsvc.deleted)
+			}
+			if data, _ := os.ReadFile(a.Config.SimklRulesFile); string(data) != tc.file {
+				t.Errorf("memory file is now %q, want %q", data, tc.file)
+			}
+			if !strings.Contains(logs.String(), tc.logged) {
+				t.Errorf("log doesn't name %s: %s", tc.logged, logs.String())
+			}
+		})
 	}
 }

@@ -247,7 +247,8 @@ func (s *Seerr) Unblock(k mediaKey) error {
 }
 
 // SimklSync applies the Simkl lists to Seerr's blocklist and Radarr (see the comment at the top). It returns false
-// if the sync couldn't run (e.g. a service still starting), so the caller retries soon instead of a full interval later.
+// if the sync or its collection rule couldn't run (e.g. a service still starting), so the caller retries soon instead
+// of a full interval later.
 func (a *App) SimklSync() bool {
 	if a.Simkl == nil || a.Seerr == nil {
 		return true
@@ -269,13 +270,14 @@ func (a *App) SimklSync() bool {
 		return false
 	}
 	added, removed := a.syncSeerrBlocklist(lists, current, managed)
-	haveCopy, mem, excluded := a.excludeOwnedMovies(lists.want, radarrMovies)
-	unmonitored := a.unmonitorOwnedMovies(radarrMovies, haveCopy, mem)
-	mem.save()
+	excluded, unmonitored, ruleErr := a.applyCollectionRule(lists.want, radarrMovies)
+	if ruleErr != nil {
+		log.Printf("Simkl: collection rule skipped: %v (retrying soon)", ruleErr)
+	}
 	if added+removed+unmonitored+excluded > 0 || a.Config.Debug {
 		log.Printf("Simkl: %d titles to hide; blocklisted %d, unblocked %d, excluded %d, unmonitored %d", len(lists.hide), added, removed, excluded, unmonitored)
 	}
-	return true
+	return ruleErr == nil
 }
 
 // simklLists is what the Simkl lists ask for: titles to hide (with their names), wanted movies, and titles that must
@@ -364,12 +366,38 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 	return added, removed
 }
 
+// applyCollectionRule excludes and unmonitors movies already in the collection, once per movie. It returns how many
+// of each. When Radarr's exclusions or the rule memory can't be read it changes nothing: without them it can't tell
+// what the owner changed back.
+func (a *App) applyCollectionRule(want map[mediaKey]bool, radarrMovies []map[string]any) (excluded, unmonitored int, err error) {
+	if a.Radarr == nil {
+		return 0, 0, nil
+	}
+	var excl []map[string]any
+	if err := a.Radarr.do("GET", "/api/v3/exclusions", nil, &excl); err != nil {
+		return 0, 0, fmt.Errorf("radarr exclusions: %w", err)
+	}
+	isExcluded := map[int]bool{}
+	for _, e := range excl {
+		if id := toInts([]any{e["tmdbId"]}); len(id) == 1 {
+			isExcluded[id[0]] = true
+		}
+	}
+	mem, err := loadRuleMemory(a.Config.SimklRulesFile, radarrMovies, isExcluded)
+	if err != nil {
+		return 0, 0, err
+	}
+	haveCopy, excluded := a.excludeOwnedMovies(want, isExcluded, mem)
+	unmonitored = a.unmonitorOwnedMovies(radarrMovies, haveCopy, mem)
+	mem.save()
+	return excluded, unmonitored, nil
+}
+
 // excludeOwnedMovies applies the collection rule's first half: wanted movies that are already in the library (Plex's
 // curated sections, or Seerr's view of Jellyfin) get a Radarr exclusion, once per movie. It returns the movies known
-// to be in the collection, the rule memory and how many it excluded.
-func (a *App) excludeOwnedMovies(want map[mediaKey]bool, radarrMovies []map[string]any) (haveCopy map[int]bool, mem *ruleMemory, excluded int) {
+// to be in the collection and how many it excluded.
+func (a *App) excludeOwnedMovies(want map[mediaKey]bool, isExcluded map[int]bool, mem *ruleMemory) (haveCopy map[int]bool, excluded int) {
 	haveCopy = map[int]bool{}
-	mem = loadRuleMemory("", nil, nil)
 	if a.Plex != nil {
 		owned, err := a.Plex.CollectionMovies()
 		if err != nil {
@@ -379,20 +407,6 @@ func (a *App) excludeOwnedMovies(want map[mediaKey]bool, radarrMovies []map[stri
 			haveCopy[id] = true
 		}
 	}
-	if a.Radarr == nil {
-		return haveCopy, mem, 0
-	}
-	var excl []map[string]any
-	if err := a.Radarr.do("GET", "/api/v3/exclusions", nil, &excl); err != nil {
-		log.Printf("Simkl: radarr exclusions: %v", err)
-	}
-	isExcluded := map[int]bool{}
-	for _, e := range excl {
-		if id := toInts([]any{e["tmdbId"]}); len(id) == 1 {
-			isExcluded[id[0]] = true
-		}
-	}
-	mem = loadRuleMemory(a.Config.SimklRulesFile, radarrMovies, isExcluded)
 	for k := range want {
 		avail, title, year, err := a.Seerr.MovieAvailable(k.TMDB)
 		if err != nil || (!avail && !haveCopy[k.TMDB]) {
@@ -414,7 +428,7 @@ func (a *App) excludeOwnedMovies(want map[mediaKey]bool, radarrMovies []map[stri
 		mem.markExcluded(k.TMDB, "collection")
 		excluded++
 	}
-	return haveCopy, mem, excluded
+	return haveCopy, excluded
 }
 
 // unmonitorOwnedMovies applies the collection rule's second half: monitored Radarr movies without a file that are
