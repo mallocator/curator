@@ -131,7 +131,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    nor the original); a quality label (`[4K]`, `[1080p]`, `[720p]`, `[SD]`) only when that name already exists. A film
    of a series the archive numbers (the Plex collection named like the TMDB collection, e.g. `Mission Impossible 7 -
    Dead Reckoning (2023)`) continues the numbering when it's newer than all of them (`Mission Impossible 8 - The Final
-   Reckoning`). Another version of a film already in the archive is merged into one Jellyfin item once Jellyfin has
+   Reckoning`). The number is the film's place by year among all films Radarr lists for the collection, so a film
+   missing in the archive still counts. The official title stays when it has a number itself (`Toy Story 4`), or when
+   the place isn't certain: Radarr doesn't answer or doesn't list the film, another film of the collection is from the
+   same year, or the archive's highest number doesn't match that count. Another version of a film already in the archive is merged into one Jellyfin item once Jellyfin has
    scanned it (`/Videos/MergeVersions`; Jellyfin groups versions by itself only in per-movie folders); curator tries
    for a day, also across restarts (`MERGE_STATE_FILE`). A file of the
    same name but different size stops it (nothing is overwritten). When a subtitle copy or the removal from Radarr

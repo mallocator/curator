@@ -37,24 +37,108 @@ func TestCleanArchiveTitle(t *testing.T) {
 	}
 }
 
+// filmsOf builds a collection from years; a film's TMDB id is its place in the list, counted from 1.
+func filmsOf(years ...int) []collectionFilm {
+	var out []collectionFilm
+	for i, y := range years {
+		out = append(out, collectionFilm{TmdbID: i + 1, Year: y})
+	}
+	return out
+}
+
 func TestSeriesTitleContinuesNumbering(t *testing.T) {
 	mi := []archivedFilm{{"Mission Impossible 1 (1996)", 1996}, {"Mission Impossible 6 - Fallout (2018) [Commentary]", 2018},
 		{"Mission Impossible 7 - Dead Reckoning (2023)", 2023}}
+	miGap := []archivedFilm{{"Mission Impossible 5 - Rogue Nation (2015)", 2015}, mi[1]}
+	miAll := filmsOf(1996, 2000, 2006, 2011, 2015, 2018, 2023, 2025)
 	blade := []archivedFilm{{"Blade I (1998)", 1998}, {"Blade II (2002)", 2002}, {"Blade III - Trinity (2004)", 2004}}
+	toy := []archivedFilm{{"Toy Story 2 (1999)", 1999}, {"Toy Story 3 (2010)", 2010}}
+	toyAll := filmsOf(1995, 1999, 2010, 2019, 2026)
+	deadpool := []archivedFilm{{"Deadpool (2016)", 2016}, {"Deadpool 2 (2018)", 2018}}
+	dune := []archivedFilm{{"Dune 1 (2021)", 2021}}
+	matrix := []archivedFilm{{"Matrix 1 (1999)", 1999}, {"Matrix 2 - Reloaded (2003)", 2003}}
+	final := "Mission: Impossible - The Final Reckoning"
 	for _, c := range []struct {
-		official string
-		year     int
-		siblings []archivedFilm
-		want     string
+		name       string
+		official   string
+		tmdb, year int
+		siblings   []archivedFilm
+		collection []collectionFilm
+		want       string
 	}{
-		{"Mission: Impossible - The Final Reckoning", 2025, mi, "Mission Impossible 8 - The Final Reckoning"},
-		{"Blade", 2027, blade, "Blade IV"},
-		{"Mission: Impossible - Prequel", 1990, mi, "Mission Impossible - Prequel"},                                         // older than the series: official title
-		{"Furiosa: A Mad Max Saga", 2024, []archivedFilm{{"Mad Max - Fury Road (2015)", 2015}}, "Furiosa - A Mad Max Saga"}, // series not numbered
-		{"Heat", 1995, nil, "Heat"},
+		{"next film", final, 8, 2025, mi, miAll, "Mission Impossible 8 - The Final Reckoning"},
+		{"film missing in between", final, 8, 2025, miGap, miAll, "Mission Impossible 8 - The Final Reckoning"},
+		{"undated film announced", final, 8, 2025, mi, append([]collectionFilm{{TmdbID: 99}}, miAll...), "Mission Impossible 8 - The Final Reckoning"},
+		{"no collection data", final, 8, 2025, miGap, nil, "Mission Impossible - The Final Reckoning"},
+		{"film not in the collection", final, 99, 2025, mi, miAll[:7], "Mission Impossible - The Final Reckoning"},
+		{"archive counts differently", final, 8, 2025, mi, miAll[1:], "Mission Impossible - The Final Reckoning"},
+		{"another film of the same year", final, 8, 2025, mi, append([]collectionFilm{{TmdbID: 99, Year: 2025}}, miAll...), "Mission Impossible - The Final Reckoning"},
+		{"two films in the highest number's year", "The Matrix Resurrections", 4, 2021, matrix, filmsOf(1999, 2003, 2003, 2021), "The Matrix Resurrections"},
+		{"roman numbers", "Blade", 4, 2027, blade, filmsOf(1998, 2002, 2004, 2027), "Blade IV"},
+		{"older than the series", "Mission: Impossible - Prequel", 1, 1990, mi, filmsOf(1990, 1996), "Mission Impossible - Prequel"},
+		{"series not numbered", "Furiosa: A Mad Max Saga", 5, 2024, []archivedFilm{{"Mad Max - Fury Road (2015)", 2015}},
+			filmsOf(1979, 1981, 1985, 2015, 2024), "Furiosa - A Mad Max Saga"},
+		{"nothing archived", "Heat", 1, 1995, nil, nil, "Heat"},
+		{"own number after a gap", "Toy Story 5", 5, 2026, toy, toyAll, "Toy Story 5"},
+		{"own number", "Toy Story 4", 4, 2019, toy, toyAll, "Toy Story 4"},
+		{"own number in words", "Dune: Part Two", 2, 2024, dune, filmsOf(2021, 2024), "Dune - Part Two"},
+		{"own roman number", "Blade IV: Return", 4, 2027, blade, filmsOf(1998, 2002, 2004, 2027), "Blade IV - Return"},
+		{"title goes on after the series name", "Deadpool & Wolverine", 3, 2024, deadpool, filmsOf(2016, 2018, 2024),
+			"Deadpool 3 - Deadpool & Wolverine"},
 	} {
-		if got := seriesTitle(c.official, c.year, c.siblings); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.official, got, c.want)
+		if got := seriesTitle(c.official, c.tmdb, c.year, c.siblings, c.collection); got != c.want {
+			t.Errorf("%s: %s: got %q, want %q", c.name, c.official, got, c.want)
+		}
+	}
+}
+
+// ramboPlex is a Plex server whose Rambo Collection has one archived film, "Rambo 1 (1982)".
+func ramboPlex(t *testing.T) *httptest.Server {
+	t.Helper()
+	plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"4","type":"movie","Location":[{"path":"/volume1/Video/Movies"}]}]}}`))
+		case "/library/sections/4/collections":
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"9","title":"Rambo Collection"},{"ratingKey":"8","title":"Other"}]}}`))
+		case "/library/collections/9/children":
+			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"year":1982,"Media":[{"Part":[{"file":"/volume1/Video/Movies/Rambo 1 (1982).mp4"}]}]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(plex.Close)
+	return plex
+}
+
+func TestArchiveStemCountsTheWholeCollection(t *testing.T) {
+	plex := ramboPlex(t)
+	answer := `[{"title":"Rambo Collection","movies":[{"tmdbId":1368,"year":1982},{"tmdbId":1369,"year":1985},{"tmdbId":1370,"year":1988}]}]`
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/collection" || r.URL.Query().Get("tmdbId") != "5039" || answer == "" {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(answer))
+	}))
+	defer radarr.Close()
+	a := newTestApp(t)
+	a.Config.MovieArchiveDir = t.TempDir()
+	a.Plex, a.Radarr = NewPlex(plex.URL, "/volume1/Video"), NewArr(radarr.URL, "k")
+	var m radarrMovie
+	if err := json.Unmarshal([]byte(`{"tmdbId":1370,"title":"Rambo: Third","year":1988,"collection":{"title":"Rambo Collection","tmdbId":5039},"movieFile":{}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	m.MovieFile.Path = filepath.Join(t.TempDir(), "Rambo.mkv")
+	writeTestFile(t, m.MovieFile.Path, "new")
+	for _, c := range []struct{ answer, want string }{
+		{answer, "Rambo 3 - Third (1988)"}, // the second film isn't in the archive
+		{"[]", "Rambo - Third (1988)"},
+		{"", "Rambo - Third (1988)"}, // Radarr fails
+	} {
+		answer = c.answer
+		if stem, _, err := a.archiveStem(m); stem != c.want || err != nil {
+			t.Errorf("answer %q: got %q %v, want %q", c.answer, stem, err, c.want)
 		}
 	}
 }
@@ -153,19 +237,7 @@ func TestArchiveShowDir(t *testing.T) {
 }
 
 func TestCollectionFilmsAndMergeVersions(t *testing.T) {
-	plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/library/sections":
-			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"4","type":"movie","Location":[{"path":"/volume1/Video/Movies"}]}]}}`))
-		case "/library/sections/4/collections":
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"9","title":"Rambo Collection"},{"ratingKey":"8","title":"Other"}]}}`))
-		case "/library/collections/9/children":
-			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"year":1982,"Media":[{"Part":[{"file":"/volume1/Video/Movies/Rambo 1 (1982).mp4"}]}]}]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer plex.Close()
+	plex := ramboPlex(t)
 	films, err := NewPlex(plex.URL, "/volume1/Video").CollectionFilms("Rambo Collection")
 	if err != nil || len(films) != 1 || films[0].Stem != "Rambo 1 (1982)" || films[0].Year != 1982 {
 		t.Fatalf("films %+v %v", films, err)

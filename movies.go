@@ -33,7 +33,8 @@ type radarrMovie struct {
 		Name string `json:"name"`
 	} `json:"originalLanguage"`
 	Collection *struct {
-		Title string `json:"title"`
+		Title  string `json:"title"`
+		TmdbID int    `json:"tmdbId"`
 	} `json:"collection"`
 	MovieFile *struct {
 		Path      string    `json:"path"`
@@ -92,10 +93,14 @@ func (a *App) archiveMark(m radarrMovie) (string, error) {
 func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 	title := cleanArchiveTitle(m.Title)
 	if a.Plex != nil && m.Collection != nil && m.Collection.Title != "" {
-		if films, err := a.Plex.CollectionFilms(m.Collection.Title); err == nil {
-			title = seriesTitle(m.Title, m.Year, films)
-		} else {
+		if films, err := a.Plex.CollectionFilms(m.Collection.Title); err != nil {
 			log.Printf("Archive: %s: plex collection lookup: %v", m.Title, err)
+		} else if len(films) > 0 {
+			all, err := a.collectionFilms(m.Collection.TmdbID)
+			if err != nil {
+				log.Printf("Archive: %s: radarr collection lookup: %v", m.Title, err)
+			}
+			title = seriesTitle(m.Title, m.TmdbID, m.Year, films, all)
 		}
 	}
 	var langs []string
@@ -117,6 +122,20 @@ func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 		return archiveMovieStem(title, m.Year, append(labels, resolutionLabel(m.MovieFile.Quality.Quality.Resolution))), true, nil
 	}
 	return stem, a.Plex != nil && a.ownedInPlex(m.TmdbID), nil
+}
+
+// collectionFilms returns every film of a TMDB collection, also those Radarr doesn't have.
+func (a *App) collectionFilms(tmdbID int) ([]collectionFilm, error) {
+	var cols []struct {
+		Movies []collectionFilm `json:"movies"`
+	}
+	if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/collection?tmdbId=%d", tmdbID), nil, &cols); err != nil {
+		return nil, err
+	}
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	return cols[0].Movies, nil
 }
 
 // archivedCopy returns the name without extension of the file in dir with the same content as the movie file at path,

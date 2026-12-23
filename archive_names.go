@@ -20,9 +20,16 @@ type archivedFilm struct {
 	Year int
 }
 
+// collectionFilm is a film of a TMDB collection as Radarr lists it, also when Radarr doesn't have the film.
+type collectionFilm struct {
+	TmdbID int `json:"tmdbId"`
+	Year   int `json:"year"` // 0 when unknown
+}
+
 var (
 	sonarrQualityRe = regexp.MustCompile(`(?i)\s+\[?(Bluray|WEBDL|WEBRip|HDTV|SDTV|DVD|Raw-HD|Remux)(-\d{3,4}p)?( Remux)?\]?( Proper| REAL| v\d)*$`)
 	numberedRe      = regexp.MustCompile(`^(.+?) (\d+|[IVX]+)(?: - .+)? \((\d{4})\)`)
+	ownNumberRe     = regexp.MustCompile(`\b(\d+|[IVX]+|(?i:part|chapter|episode|volume|vol\.?) (?i:one|two|three|four|five|six|seven|eight|nine|ten))\b`)
 	romanValues     = map[string]int{"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10}
 	languageLabels  = map[string]string{"german": "Deutsch", "french": "Français", "italian": "Italiano", "portuguese": "Português", "danish": "Dansk", "spanish": "Español"}
 )
@@ -97,18 +104,17 @@ func archiveMovieStem(title string, year int, labels []string) string {
 }
 
 // seriesTitle continues the owner's numbering of a film series: siblings are the archived films of the same TMDB
-// collection. If they share a numbered prefix ("Mission Impossible 6 - Fallout (2018)") and the new film is newer
-// than all of them, it becomes "<prefix> <n+1> - <subtitle>". Otherwise the official title stays.
-func seriesTitle(official string, year int, siblings []archivedFilm) string {
+// collection, collection is every film TMDB lists in it. If the siblings share a numbered prefix ("Mission Impossible
+// 6 - Fallout (2018)") and the new film is newer than all of them, it becomes "<prefix> <position> - <subtitle>". The
+// official title stays when it has a number itself or when the position isn't certain (seriesPosition).
+func seriesTitle(official string, tmdbID, year int, siblings []archivedFilm, collection []collectionFilm) string {
 	title := cleanArchiveTitle(official)
 	prefixes := map[string]int{}
-	maxNum, maxYear, roman := 0, 0, false
+	maxNum, numYear, maxYear, roman := 0, 0, 0, false
 	for _, s := range siblings {
+		maxYear = max(maxYear, s.Year)
 		m := numberedRe.FindStringSubmatch(s.Stem)
 		if m == nil {
-			if s.Year > maxYear {
-				maxYear = s.Year
-			}
 			continue
 		}
 		prefixes[m[1]]++
@@ -116,9 +122,12 @@ func seriesTitle(official string, year int, siblings []archivedFilm) string {
 		if err != nil {
 			n, roman = romanValues[m[2]], true
 		}
-		maxNum = max(maxNum, n)
 		y, _ := strconv.Atoi(m[3])
-		maxYear = max(maxYear, y, s.Year)
+		y = max(y, s.Year)
+		if n > maxNum {
+			maxNum, numYear = n, y
+		}
+		maxYear = max(maxYear, y)
 	}
 	prefix, best := "", 0
 	for p, c := range prefixes {
@@ -126,25 +135,63 @@ func seriesTitle(official string, year int, siblings []archivedFilm) string {
 			prefix, best = p, c
 		}
 	}
-	if prefix == "" || maxNum == 0 || year <= maxYear {
+	if maxNum == 0 || year <= maxYear {
 		return title
 	}
-	num := strconv.Itoa(maxNum + 1)
+	rest, named := title, false
+	if len(title) >= len(prefix) && strings.EqualFold(title[:len(prefix)], prefix) {
+		rest, named = title[len(prefix):], true
+	}
+	if ownNumberRe.MatchString(rest) {
+		return title
+	}
+	pos := seriesPosition(tmdbID, year, maxNum, numYear, collection)
+	if pos == 0 {
+		return title
+	}
+	num := strconv.Itoa(pos)
 	if roman {
 		for r, v := range romanValues {
-			if v == maxNum+1 {
+			if v == pos {
 				num = r
 			}
 		}
 	}
-	sub := title
-	if strings.HasPrefix(strings.ToLower(title), strings.ToLower(prefix)) {
-		sub = strings.Trim(title[len(prefix):], " -")
-	}
-	if sub == "" {
+	if named && rest == "" {
 		return prefix + " " + num
 	}
-	return prefix + " " + num + " - " + sub
+	if sub, ok := strings.CutPrefix(rest, " - "); named && ok {
+		return prefix + " " + num + " - " + sub
+	}
+	return prefix + " " + num + " - " + title // "Deadpool 3 - Deadpool & Wolverine"
+}
+
+// seriesPosition is the film's place in its collection by year, or 0 when it isn't certain: the collection doesn't
+// list the film, lists another one of the same year, or the archive counts differently (its highest number isn't the
+// count of films up to that one's year).
+func seriesPosition(tmdbID, year, maxNum, numYear int, collection []collectionFilm) int {
+	listed, upToMax, before := false, 0, 0
+	for _, f := range collection {
+		switch {
+		case f.TmdbID == tmdbID:
+			listed = true
+			continue
+		case f.Year == 0: // announced, without a date
+			continue
+		case f.Year == year:
+			return 0
+		}
+		if f.Year <= numYear {
+			upToMax++
+		}
+		if f.Year < year {
+			before++
+		}
+	}
+	if !listed || upToMax != maxNum {
+		return 0
+	}
+	return before + 1
 }
 
 // archiveStemTaken reports whether a file with this stem (any extension, case-insensitive) is in dir.
