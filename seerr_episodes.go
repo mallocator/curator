@@ -151,7 +151,8 @@ func (a *App) reportEpisode(is seerrIssue, rec *seerrUpgradeRecord, episodeID in
 }
 
 // fileGrab returns the grab behind the episode's current file, and whether it is already marked failed. The newest grab
-// may be another one, still downloading; a file imported by hand has none (ID 0).
+// may be another one, still downloading; a file imported by hand has none (ID 0), though Sonarr may record a grab still
+// downloading as its download: such an import names no download client.
 func fileGrab(hist []arrEvent) (grab arrEvent, failed bool) {
 	newest := func(eventType string, match func(arrEvent) bool) (e arrEvent) {
 		for _, h := range hist {
@@ -162,6 +163,9 @@ func fileGrab(hist []arrEvent) (grab arrEvent, failed bool) {
 		return e
 	}
 	imported := newest("downloadFolderImported", func(arrEvent) bool { return true })
+	if imported.ID != 0 && imported.Data.DownloadClient == "" {
+		return arrEvent{}, false
+	}
 	grab = newest("grabbed", func(h arrEvent) bool {
 		return imported.ID == 0 || (h.DownloadID != "" && h.DownloadID == imported.DownloadID)
 	})

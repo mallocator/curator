@@ -51,11 +51,11 @@ func TestMislabeled(t *testing.T) {
 	}
 }
 
-// importEvent is an import of "Show" (series 5, season 1) in Sonarr's history; one by hand has no download.
-func importEvent(episode, fileID int, download string) map[string]any {
+// importEvent is an import of "Show" (series 5, season 1) in Sonarr's history; one by hand has no download client.
+func importEvent(episode, fileID int, download, client string) map[string]any {
 	return map[string]any{"id": 1000 + fileID, "episodeId": episode, "downloadId": download, "date": "2026-10-16T13:00:00Z", "seriesId": 5, "eventType": "downloadFolderImported",
 		"series": map[string]any{"title": "Show"}, "episode": map[string]any{"seasonNumber": 1, "episodeNumber": episode},
-		"data": map[string]any{"fileId": strconv.Itoa(fileID)}}
+		"data": map[string]any{"fileId": strconv.Itoa(fileID), "downloadClient": client}}
 }
 
 // Episodes that aired months ago are checked when their file was imported within the window.
@@ -74,9 +74,11 @@ func TestCheckImportsOfOlderEpisodes(t *testing.T) {
 	}
 	history := map[string][]any{ // by episode
 		// pack A was imported, a better copy of episode 1 is still downloading
-		"1": {grabbed(7, "2026-10-15T10:00:00Z", "A"), importEvent(1, 201, "A"), grabbed(8, "2026-12-22T19:00:00Z", "B")},
-		"4": {grabbed(14, "2026-10-15T10:00:00Z", "A"), importEvent(4, 205, "A")},
-		"5": {grabbed(15, "2026-10-15T10:00:00Z", "C"), importEvent(5, 206, "")},
+		"1": {grabbed(7, "2026-10-15T10:00:00Z", "A"), importEvent(1, 201, "A", "qBittorrent"), grabbed(8, "2026-12-22T19:00:00Z", "B")},
+		"4": {grabbed(14, "2026-10-15T10:00:00Z", "A"), importEvent(4, 205, "A", "qBittorrent")},
+		"5": {grabbed(15, "2026-10-15T10:00:00Z", "C"), importEvent(5, 206, "", "")},
+		// imported by hand while F is still downloading: Sonarr records F as its download
+		"6": {grabbed(16, "2026-10-15T10:00:00Z", "F"), importEvent(6, 207, "F", "")},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var answer any
@@ -91,12 +93,14 @@ func TestCheckImportsOfOlderEpisodes(t *testing.T) {
 				t.Errorf("history/since query %s", r.URL.RawQuery)
 			}
 			// 200 was replaced by 201: Sonarr no longer has that file
-			answer = []any{importEvent(1, 200, "OLD"), importEvent(1, 201, "A"), importEvent(2, 202, "D"), importEvent(3, 203, "E"),
-				importEvent(4, 205, "A"), importEvent(5, 206, "")}
+			answer = []any{importEvent(1, 200, "OLD", "qBittorrent"), importEvent(1, 201, "A", "qBittorrent"),
+				importEvent(2, 202, "D", "qBittorrent"), importEvent(3, 203, "E", "qBittorrent"),
+				importEvent(4, 205, "A", "qBittorrent"), importEvent(5, 206, "", ""), importEvent(6, 207, "F", "")}
 		case call == "GET /sonarr/api/v3/episodefile" && r.URL.Query().Get("seriesId") == "5":
 			answer = []any{file(201, "OldFake", "1280x720", day), file(202, "OldGood", "1920x1080", day),
 				file(203, "TooOld", "1280x720", 15*day), file(204, "TooOld", "1280x720", 90*day),
-				file(205, "OldFake", "1280x720", day), file(206, "ByHand", "1280x720", day)}
+				file(205, "OldFake", "1280x720", day), file(206, "ByHand", "1280x720", day),
+				file(207, "ByHand", "1280x720", day)}
 		case call == "GET /sonarr/api/v3/history":
 			answer = map[string]any{"records": history[r.URL.Query().Get("episodeId")]}
 		case strings.HasPrefix(call, "POST /sonarr/api/v3/history/failed/"):
@@ -211,7 +215,7 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	var failed []string
 	var events, episodeFiles []map[string]any
 	for i := 1; i <= 4; i++ {
-		events = append(events, importEvent(i, 100+i, fmt.Sprintf("D%d", i)))
+		events = append(events, importEvent(i, 100+i, fmt.Sprintf("D%d", i), "qBittorrent"))
 	}
 	for i := 1; i <= 3; i++ { // three starved files from one group
 		episodeFiles = append(episodeFiles, epFile(100+i, "TinyRip", 400<<20, "1920x1080", 1080))
@@ -232,7 +236,8 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"records": []map[string]any{
 				{"id": 7, "eventType": "grabbed", "date": "2026-10-16T10:00:00Z", "downloadId": "OLD"},
 				{"id": 9, "eventType": "grabbed", "date": "2026-10-16T12:00:00Z", "downloadId": "D4"},
-				{"id": 11, "eventType": "downloadFolderImported", "date": "2026-10-16T13:00:00Z", "downloadId": "D4"}}})
+				{"id": 11, "eventType": "downloadFolderImported", "date": "2026-10-16T13:00:00Z", "downloadId": "D4",
+					"data": map[string]any{"downloadClient": "qBittorrent"}}}})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/history/failed/") && r.Method == http.MethodPost:
 			failed = append(failed, strings.TrimPrefix(r.URL.Path, "/api/v3/history/failed/"))
 		default:

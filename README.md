@@ -142,6 +142,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    kept; the upgrade search passes over approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN`
    when the app approved another release too.
 
+   An episode file imported by hand marks no grab, neither here nor for a reported bad episode (12), even when
+   Sonarr takes another copy still downloading for its source.
+
 12. **Better versions through Seerr** (every `SEERR_UPGRADE_INTERVAL`): a movie already in the library shows as
    available in Seerr (and Moonfin etc.), so it can't be requested again. Reporting a **Video** issue on it (any text)
    asks for a better version: curator puts the movie (back) into Radarr unmonitored with `SEERR_UPGRADE_PROFILE`, the

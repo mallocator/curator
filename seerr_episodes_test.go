@@ -30,13 +30,20 @@ type episodeEnv struct {
 	noGrab   map[string]int  // release -> status its grab answers with
 }
 
+// importedEvent is an import in Sonarr's history; one by hand has no download client.
+func importedEvent(id int, date, download, client string) arrEvent {
+	e := arrEvent{ID: id, EventType: "downloadFolderImported", Date: date, DownloadID: download}
+	e.Data.DownloadClient = client
+	return e
+}
+
 func newEpisodeEnv(t *testing.T) (*episodeEnv, *App, *time.Time) {
 	env := &episodeEnv{folder: "/downloads/ravi/Dark Matter", down: map[string]bool{},
 		file: &SonarrEpisodeFile{ID: 100, Path: "/downloads/ravi/Dark Matter/S02E08.mkv", Size: 500, SceneName: "Dark.Matter.S02E08.1080p-BAD", CustomFormatScore: 50},
 		history: []arrEvent{
 			{ID: 7, EventType: "grabbed", Date: "2026-10-16T10:00:00Z", DownloadID: "OLD", SourceTitle: "Dark.Matter.S02E08.720p-OLD"},
 			{ID: 9, EventType: "grabbed", Date: "2026-10-16T12:00:00Z", DownloadID: "BAD", SourceTitle: "Dark.Matter.S02E08.1080p-BAD"},
-			{ID: 11, EventType: "downloadFolderImported", Date: "2026-10-16T13:00:00Z", DownloadID: "BAD"},
+			importedEvent(11, "2026-10-16T13:00:00Z", "BAD", "qBittorrent"),
 		}}
 	srv := httptest.NewServer(env.handler(t))
 	t.Cleanup(srv.Close)
@@ -297,6 +304,20 @@ func TestSeerrEpisodeFailedGrab(t *testing.T) {
 	}
 }
 
+// Sonarr records the only open grab as the download of a file imported by hand: that copy may still be downloading.
+func TestSeerrEpisodeImportedByHand(t *testing.T) {
+	env, a, _ := newEpisodeEnv(t)
+	env.history = []arrEvent{
+		{ID: 9, EventType: "grabbed", Date: "2026-10-16T12:00:00Z", DownloadID: "BETTER", SourceTitle: "better"},
+		importedEvent(11, "2026-10-16T13:00:00Z", "BETTER", ""),
+	}
+	env.releases = []arrRelease{epRel("better", 60)}
+	a.SeerrUpgrades()
+	env.want(t, "reported", nil, nil, nil, "Looking")
+	a.SeerrUpgrades() // the download is gone from the queue: its release may be grabbed again
+	env.want(t, "searched", nil, []string{"better"}, nil, "Looking", "Downloading")
+}
+
 func TestSeerrEpisodeTwoIssues(t *testing.T) {
 	env, a, _ := newEpisodeEnv(t)
 	env.issues = append(env.issues, episodeIssue(6, 2, 8))
@@ -331,16 +352,17 @@ func TestFileGrab(t *testing.T) {
 	grabbed := func(id int, date, download string) arrEvent {
 		return arrEvent{ID: id, EventType: "grabbed", Date: date, DownloadID: download}
 	}
-	imported := arrEvent{ID: 3, EventType: "downloadFolderImported", Date: "2", DownloadID: "A"}
-	byHand := arrEvent{ID: 4, EventType: "downloadFolderImported", Date: "4"}
+	imported := importedEvent(3, "2", "A", "qBittorrent")
+	byHand, guessed := importedEvent(4, "4", "", ""), importedEvent(4, "4", "B", "")
 	for name, c := range map[string]struct {
 		hist []arrEvent
 		want int
 	}{
-		"a newer grab is still downloading": {[]arrEvent{grabbed(1, "1", "A"), imported, grabbed(2, "3", "B")}, 1},
-		"imported by hand":                  {[]arrEvent{grabbed(1, "1", "A"), imported, byHand}, 0},
-		"no import on record":               {[]arrEvent{grabbed(1, "1", "A"), grabbed(2, "3", "B")}, 2},
-		"empty":                             {nil, 0},
+		"a newer grab is still downloading":    {[]arrEvent{grabbed(1, "1", "A"), imported, grabbed(2, "3", "B")}, 1},
+		"imported by hand":                     {[]arrEvent{grabbed(1, "1", "A"), imported, byHand}, 0},
+		"by hand, Sonarr guesses the download": {[]arrEvent{grabbed(1, "1", "A"), imported, grabbed(2, "3", "B"), guessed}, 0},
+		"no import on record":                  {[]arrEvent{grabbed(1, "1", "A"), grabbed(2, "3", "B")}, 2},
+		"empty":                                {nil, 0},
 	} {
 		if grab, failed := fileGrab(c.hist); grab.ID != c.want || failed {
 			t.Errorf("%s: grab %d (failed %v), want %d", name, grab.ID, failed, c.want)
