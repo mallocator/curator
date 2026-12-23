@@ -29,7 +29,7 @@ import (
 //     Jellyfin or Plex doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
 //   - files in the archive are skipped (inArchive): the app deletes the old file when it imports a better one;
 //   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
-//   - groups whose imports measured starved (imports.go) are passed over when the app approved another release.
+//   - groups whose imports measured starved (imports.go) are passed over when the app approved one from another group.
 
 type arrRelease struct {
 	GUID              string   `json:"guid"`
@@ -355,28 +355,31 @@ func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) error {
 	}
 	var pick arrRelease
 	reason := ""
-	approved := 0
-	for _, r := range rs {
-		if r.Approved {
-			approved++
-		}
-	}
+	best := -1 // the first approved release that isn't from a starved group, else the first approved one
 	g := a.groupStats()
-	for _, r := range rs {
+	for i, r := range rs {
 		if !r.Approved {
 			continue
 		}
-		if approved > 1 && g.starved(r.ReleaseGroup, a.Config.ImportMinMBPerMin) {
-			a.debugf("Upgrades (%s): passing over %s for %s: %s's files measured under %.0f MB/min", it.App, r.Title, it.Name,
-				r.ReleaseGroup, a.Config.ImportMinMBPerMin)
-			approved--
-			continue
+		if !g.starved(r.ReleaseGroup, a.Config.ImportMinMBPerMin) {
+			best = i
+			break
 		}
-		pick, reason = r, "upgrade"
+		if best < 0 {
+			best = i
+		}
+	}
+	if best >= 0 {
+		for _, r := range rs[:best] {
+			if r.Approved {
+				a.debugf("Upgrades (%s): passing over %s for %s: %s's files measured under %.0f MB/min", it.App, r.Title, it.Name,
+					r.ReleaseGroup, a.Config.ImportMinMBPerMin)
+			}
+		}
+		pick, reason = rs[best], "upgrade"
 		if !it.HasFile {
 			reason = "new"
 		}
-		break
 	}
 	if reason == "" && fallback {
 		if r, why, ok := fallbackRelease(rs, it.Fallback); ok {

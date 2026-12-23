@@ -183,7 +183,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    left alone, and a movie file imported by hand marks none. For a file in the archive folders or `PROTECTED_DIRS` no grab
    is marked either: the replacement would delete it. Each release group's measured MB/min (last 20 files) is
    kept; the upgrade search passes over approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN`
-   when the app approved another release too.
+   when the app approved one from another group too; if all are from such groups, it grabs the first.
 
    An episode file imported by hand marks no grab, neither here nor for a reported bad episode (12), even when
    Sonarr takes another copy still downloading for its source.

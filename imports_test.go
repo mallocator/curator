@@ -297,6 +297,15 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	if got := pick([]arrRelease{tiny}); strings.Join(got, ",") != "tiny" {
 		t.Errorf("grabbed %v, want tiny (the only approved release)", got)
 	}
+	mid, worst := tiny, tiny
+	mid.GUID, worst.GUID = "mid", "worst"
+	if got := pick([]arrRelease{tiny, mid, worst}); strings.Join(got, ",") != "tiny" {
+		t.Errorf("grabbed %v, want tiny (the app's first, all are from TinyRip)", got)
+	}
+	last := rel("last", 40, true, 1080)
+	if got := pick([]arrRelease{tiny, mid, other, worst, last}); strings.Join(got, ",") != "other" {
+		t.Errorf("grabbed %v, want other (the first from another group)", got)
+	}
 }
 
 // Marking a grab failed makes the app fetch a replacement, so a mislabeled file in the archive is only measured.
