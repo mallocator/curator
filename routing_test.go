@@ -141,13 +141,6 @@ func TestSonarrWebhookTriggersRoute(t *testing.T) {
 	t.Fatal("webhook did not route the new series")
 }
 
-func TestParseMap(t *testing.T) {
-	m := parseMap(" alice=/downloads/alice/ , mallox=/downloads/ravi,bad")
-	if len(m) != 2 || m["alice"] != "/downloads/alice" || m["mallox"] != "/downloads/ravi" {
-		t.Fatalf("%v", m)
-	}
-}
-
 func TestRouteTagsUntaggedItemsByFolder(t *testing.T) {
 	a := routeApp(t)
 	a.Config.UserFolders = map[string]string{"2-alice": "/downloads/alice", "1-mallox": "/downloads/ravi"}

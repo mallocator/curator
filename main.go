@@ -240,8 +240,9 @@ func loop(interval time.Duration, fn func()) {
 	}
 }
 
-// loadConfig reads the settings. The error names every number, duration and yes/no setting that can't be read:
-// a guessed value could delete more, or sooner, than its owner wants.
+// loadConfig reads the settings. The error names every number, duration and yes/no setting and every
+// USER_FOLDERS and WATCHERS entry that can't be read: a guessed value or dropped entry could delete more, or
+// sooner, than its owner wants.
 func loadConfig() (Config, error) {
 	var env settings
 	c := Config{
@@ -272,8 +273,8 @@ func loadConfig() (Config, error) {
 
 		RadarrURL:    strings.TrimRight(getEnv("RADARR_URL", ""), "/"),
 		RadarrAPIKey: getEnv("RADARR_API_KEY", ""),
-		UserFolders:  parseMap(getEnv("USER_FOLDERS", "")),
-		Watchers:     parseMap(getEnv("WATCHERS", "")),
+		UserFolders:  env.getMap("USER_FOLDERS"),
+		Watchers:     env.getMap("WATCHERS"),
 		TVSubdir:     getEnv("TV_SUBDIR", "tv"),
 		MovieSubdir:  getEnv("MOVIE_SUBDIR", "movies"),
 
@@ -362,6 +363,21 @@ func (s *settings) getBool(key string, defaultValue bool) bool {
 	return readSetting(s, key, defaultValue, parseBool, "true or false")
 }
 
+// getMap reads "a=x,b=y". Every entry needs a name and a value; a trailing "/" is cut from the value.
+func (s *settings) getMap(key string) map[string]string {
+	m := map[string]string{}
+	for _, entry := range splitList(os.Getenv(key)) {
+		name, value, _ := strings.Cut(entry, "=")
+		name, value = strings.TrimSpace(name), strings.TrimRight(strings.TrimSpace(value), "/")
+		if name == "" || value == "" {
+			s.errs = append(s.errs, fmt.Errorf("invalid entry %q in setting %s: use name=value, separated by commas", entry, key))
+			continue
+		}
+		m[name] = value
+	}
+	return m
+}
+
 func readSetting[T any](s *settings, key string, defaultValue T, parse func(string) (T, error), want string) T {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -383,17 +399,6 @@ func parseBool(s string) (bool, error) {
 		return false, nil
 	}
 	return false, strconv.ErrSyntax
-}
-
-// parseMap reads "a=x,b=y".
-func parseMap(s string) map[string]string {
-	m := map[string]string{}
-	for _, p := range splitList(s) {
-		if k, v, ok := strings.Cut(p, "="); ok {
-			m[strings.TrimSpace(k)] = strings.TrimRight(strings.TrimSpace(v), "/")
-		}
-	}
-	return m
 }
 
 func splitList(s string) []string {

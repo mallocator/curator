@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -76,5 +78,48 @@ func TestUnreadableSettingsStopTheStart(t *testing.T) {
 				t.Errorf("%s: error %q doesn't contain %s", name, err, want)
 			}
 		}
+	}
+}
+
+func TestMapSettings(t *testing.T) {
+	folders := map[string]string{"alice": "/downloads/alice", "mallox": "/downloads/ravi"}
+	for value, want := range map[string]map[string]string{
+		" alice=/downloads/alice/ , mallox = /downloads/ravi": folders,
+		",alice=/downloads/alice,, mallox=/downloads/ravi, ,": folders,
+		"": {}, " ": {}, " , ,": {},
+	} {
+		t.Setenv("USER_FOLDERS", value)
+		t.Setenv("WATCHERS", value)
+		if c := mustLoadConfig(t); !maps.Equal(c.UserFolders, want) || !maps.Equal(c.Watchers, want) {
+			t.Errorf("%q: UserFolders = %v, Watchers = %v, want %v", value, c.UserFolders, c.Watchers, want)
+		}
+	}
+}
+
+// A dropped entry could switch off the rule that only the folder's owner's viewing deletes (owners.go).
+func TestBadMapEntriesStopTheStart(t *testing.T) {
+	for _, tc := range []struct {
+		key, value string
+		bad        []string
+	}{
+		{"WATCHERS", "mallox:1-mallox", []string{"mallox:1-mallox"}},
+		{"USER_FOLDERS", "1-mallox:/d/ravi,2-alice=/d/alice", []string{"1-mallox:/d/ravi"}},
+		{"USER_FOLDERS", "1-mallox=/d/ravi, =/d/alice ,2-alice= ,3-bob=/", []string{"=/d/alice", "2-alice=", "3-bob=/"}},
+	} {
+		t.Run(tc.key+" "+tc.value, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			_, err := loadConfig()
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if got := strings.Count(err.Error(), "invalid entry"); got != len(tc.bad) {
+				t.Errorf("%d entries reported, want %d: %v", got, len(tc.bad), err)
+			}
+			for _, bad := range tc.bad {
+				if want := fmt.Sprintf("invalid entry %q in setting %s", bad, tc.key); !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q doesn't contain %s", err, want)
+				}
+			}
+		})
 	}
 }
