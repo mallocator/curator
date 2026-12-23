@@ -261,6 +261,28 @@ func TestSeerrUpgradeGivesUpAndRestores(t *testing.T) {
 	}
 }
 
+// The first comment names how long curator looks, and no number of days when it never gives up.
+func TestSeerrUpgradeCommentNamesDays(t *testing.T) {
+	for days, want := range map[int][2]string{
+		0:  {"I'll look again every day.", "Looking for another copy of Dark Matter S02E08. The"},
+		14: {"I'll look again every day for 14 days.", "Looking for another copy of Dark Matter S02E08 for up to 14 days. The"},
+	} {
+		env, srv := newFakeUpgradeEnv(t)
+		a, _ := newUpgradeApp(t, srv.URL)
+		a.Config.SeerrUpgradeDays = days
+		env.issues = []map[string]any{videoIssue(8, 754, 1)}
+		a.SeerrUpgrades()
+		if len(env.comments) != 1 || !strings.HasSuffix(env.comments[0], want[0]) {
+			t.Errorf("%d days: movie comments %q, want one ending in %q", days, env.comments, want[0])
+		}
+
+		episodes, b, _ := newEpisodeEnv(t)
+		b.Config.SeerrUpgradeDays = days
+		b.SeerrUpgrades()
+		episodes.want(t, "first comment", []string{"9"}, nil, nil, want[1])
+	}
+}
+
 func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 	env, srv := newFakeUpgradeEnv(t)
 	a, _ := newUpgradeApp(t, srv.URL)

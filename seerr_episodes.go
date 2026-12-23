@@ -142,11 +142,7 @@ func (a *App) reportEpisode(is seerrIssue, rec *seerrUpgradeRecord, episodeID in
 		rec.Reported.avoid(grab.SourceTitle)
 		rec.Reported.Marked = true
 	}
-	limit := ""
-	if a.Config.SeerrUpgradeDays > 0 {
-		limit = fmt.Sprintf(" for up to %d days", a.Config.SeerrUpgradeDays)
-	}
-	rec.Told = a.seerrComment(is.ID, fmt.Sprintf("Looking for another copy of %s%s. The current file stays until a new one is in; the issue closes then.", rec.Title, limit))
+	rec.Told = a.seerrComment(is.ID, fmt.Sprintf("Looking for another copy of %s%s. The current file stays until a new one is in; the issue closes then.", rec.Title, a.upgradeLimit("for up to")))
 	return nil
 }
 

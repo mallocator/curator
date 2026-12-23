@@ -394,7 +394,7 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	if !ok {
 		log.Printf("Seerr upgrades: %s: nothing better than %s among %d releases", rec.Title, describeHave(best, haveAny), len(rs))
 		if !rec.Told {
-			a.seerrComment(is.ID, fmt.Sprintf("Looking for a better version of %s than the current one (%s): nothing better is available right now. I'll look again every day for %d days.", rec.Title, describeHave(best, haveAny), a.Config.SeerrUpgradeDays))
+			a.seerrComment(is.ID, fmt.Sprintf("Looking for a better version of %s than the current one (%s): nothing better is available right now. I'll look again every day%s.", rec.Title, describeHave(best, haveAny), a.upgradeLimit("for")))
 			rec.Told = true
 		}
 		return
@@ -676,6 +676,14 @@ func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
 		log.Printf("Seerr upgrades: removed %s from Radarr again (exclusion restored)", rec.Title)
 	}
 	rec.Remove = false
+}
+
+// upgradeLimit is the end of "looking for it" in a comment: " <before> 14 days", or nothing when curator never gives up.
+func (a *App) upgradeLimit(before string) string {
+	if a.Config.SeerrUpgradeDays <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" %s %d days", before, a.Config.SeerrUpgradeDays)
 }
 
 // seerrComment comments on an issue and reports whether that worked (in a dry run it is only logged).
