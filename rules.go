@@ -15,7 +15,6 @@ type ruleMemory struct {
 	Unmonitored map[int]string `json:"unmonitored"` // tmdb -> when and why
 	Excluded    map[int]string `json:"excluded"`
 	path        string
-	changed     bool
 }
 
 // loadRuleMemory reads the memory file. Without one (first run), every movie Radarr already has unmonitored without a
@@ -51,34 +50,45 @@ func loadRuleMemory(path string, radarrMovies []map[string]any, excluded map[int
 	for id := range excluded {
 		m.Excluded[id] = stamp
 	}
-	m.changed = true
-	m.save()
+	if err := m.save(); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
-func (m *ruleMemory) markUnmonitored(tmdb int, reason string) {
-	m.Unmonitored[tmdb] = time.Now().Format("2006-01-02") + " " + reason
-	m.changed = true
-}
-
-func (m *ruleMemory) markExcluded(tmdb int, reason string) {
-	m.Excluded[tmdb] = time.Now().Format("2006-01-02") + " " + reason
-	m.changed = true
-}
-
-func (m *ruleMemory) save() {
-	if m.path == "" || !m.changed {
-		return
+// claim records a movie in handled (Unmonitored or Excluded) and saves that. Call it before changing the movie in
+// Radarr: on an error leave the movie alone, or a later sync would change it again after the owner changed it back.
+func (m *ruleMemory) claim(handled map[int]string, tmdb int, reason string) error {
+	handled[tmdb] = time.Now().Format("2006-01-02") + " " + reason
+	if err := m.save(); err != nil {
+		delete(handled, tmdb)
+		return err
 	}
-	data, _ := json.MarshalIndent(m, "", "  ")
+	return nil
+}
+
+// release takes a claim back when Radarr refused the change, so the next sync tries the movie again.
+func (m *ruleMemory) release(handled map[int]string, tmdb int) {
+	delete(handled, tmdb)
+	if err := m.save(); err != nil {
+		log.Printf("Simkl: tmdb %d stays recorded as handled: %v", tmdb, err)
+	}
+}
+
+func (m *ruleMemory) save() error {
+	if m.path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("saving %s: %w", m.path, err)
+	}
 	tmp := m.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		log.Printf("Simkl: saving %s: %v", m.path, err)
-		return
+		return fmt.Errorf("saving %s: %w", m.path, err)
 	}
 	if err := os.Rename(tmp, m.path); err != nil {
-		log.Printf("Simkl: saving %s: %v", m.path, err)
-		return
+		return fmt.Errorf("saving %s: %w", m.path, err)
 	}
-	m.changed = false
+	return nil
 }

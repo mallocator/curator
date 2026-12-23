@@ -330,6 +330,45 @@ func TestRuleMemorySeedsFromRadarr(t *testing.T) {
 	}
 }
 
+// failRadarr puts a proxy in front of Radarr that answers 503 to the requests fails picks.
+func failRadarr(t *testing.T, a *App, fails func(*http.Request) bool) {
+	t.Helper()
+	services := a.Radarr.BaseURL
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fails(r) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.Redirect(w, r, services+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(radarr.Close)
+	a.Radarr = NewArr(radarr.URL, "k")
+}
+
+// blockSave makes saving the memory file fail, also as root: a directory is where its temp file goes.
+func blockSave(t *testing.T, _ *App, path string) {
+	t.Helper()
+	if err := os.Mkdir(path+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSimklCollectionRuleRetriesWhatRadarrRefused(t *testing.T) {
+	a, _, fsvc, _ := simklApp(t, time.Now())
+	a.Config.SimklRulesFile = filepath.Join(t.TempDir(), "rules.json")
+	radarr := a.Radarr
+	failRadarr(t, a, func(r *http.Request) bool { return r.Method != http.MethodGet })
+	a.SimklSync()
+	if len(fsvc.moviePuts)+len(fsvc.exclusions) != 0 {
+		t.Fatalf("refused changes got through: puts %v exclusions %v", fsvc.moviePuts, fsvc.exclusions)
+	}
+	a.Radarr = radarr
+	a.SimklSync()
+	if len(fsvc.moviePuts) != 1 || len(fsvc.exclusions) != 1 {
+		t.Errorf("refused movies not retried: puts %v exclusions %v", fsvc.moviePuts, fsvc.exclusions)
+	}
+}
+
 func TestSimklCollectionRuleSkippedWithoutItsRecords(t *testing.T) {
 	const cut = `{"unmonitored":{"105":"2026-12-01 al`
 	write := func(t *testing.T, _ *App, path string) {
@@ -349,17 +388,17 @@ func TestSimklCollectionRuleSkippedWithoutItsRecords(t *testing.T) {
 			}
 		}, "rules.json", ""},
 		"exclusions unanswered": {func(t *testing.T, a *App, _ string) {
-			services := a.Radarr.BaseURL
-			radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v3/exclusions" && r.Method == http.MethodGet {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				http.Redirect(w, r, services+r.URL.Path, http.StatusTemporaryRedirect)
-			}))
-			t.Cleanup(radarr.Close)
-			a.Radarr = NewArr(radarr.URL, "k")
+			failRadarr(t, a, func(r *http.Request) bool {
+				return r.URL.Path == "/api/v3/exclusions" && r.Method == http.MethodGet
+			})
 		}, "exclusions", ""},
+		"unsavable memory": {func(t *testing.T, a *App, path string) {
+			if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			blockSave(t, a, path)
+		}, "rules.json", "{}"},
+		"unsavable memory, first run": {blockSave, "rules.json", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, _, fsvc, _ := simklApp(t, time.Now())
