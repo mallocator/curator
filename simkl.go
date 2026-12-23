@@ -48,6 +48,7 @@ type simklIDs struct {
 type simklItem struct {
 	Status        string `json:"status"`
 	LastWatchedAt string `json:"last_watched_at"`
+	AnimeType     string `json:"anime_type"` // anime entries only; "movie" is a film
 	Movie         *struct {
 		Title string   `json:"title"`
 		IDs   simklIDs `json:"ids"`
@@ -286,6 +287,8 @@ type simklLists struct {
 }
 
 // sortSimklItems sorts the Simkl items into hide, want and requestable; items without a TMDB ID are skipped.
+// Anime films are skipped too: their TMDB ID is the film's own or the parent show's, and nothing says which.
+// Anime seasons can share one TMDB ID: the show is hidden only when all its listed seasons are dropped.
 func sortSimklItems(all *simklAll) simklLists {
 	l := simklLists{hide: map[mediaKey]string{}, want: map[mediaKey]bool{}, requestable: map[mediaKey]bool{}}
 	for _, it := range all.Movies {
@@ -308,7 +311,7 @@ func sortSimklItems(all *simklAll) simklLists {
 		}
 	}
 	for _, it := range append(all.Shows, all.Anime...) {
-		if it.Show == nil {
+		if it.Show == nil || it.AnimeType == "movie" {
 			continue
 		}
 		id, err := it.Show.IDs.TMDB.Int64()
@@ -320,6 +323,9 @@ func sortSimklItems(all *simklAll) simklLists {
 		} else {
 			l.requestable[k] = true
 		}
+	}
+	for k := range l.requestable {
+		delete(l.hide, k)
 	}
 	return l
 }

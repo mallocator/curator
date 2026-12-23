@@ -74,6 +74,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - Seerr blocklist (hidden from discovery and cannot be requested): dropped movies and dropped shows/anime. Shows being
      watched, on hold or completed stay requestable (their next seasons too), and completed movies remain requestable;
      blocks from earlier policies are removed without changing Simkl history. Titles Sonarr/Radarr manage are skipped.
+     Simkl lists anime seasons as separate titles that can share one TMDB ID: such a show is blocked only when all its
+     listed seasons are dropped. Anime films neither block nor unblock anything, because Simkl gives some the film's
+     TMDB ID and others the parent show's.
    - The collection is Plex's movie sections below `PLEX_COLLECTION_ROOT` (Plex matches the curated library far
      better than Jellyfin) plus whatever Seerr reports as available.
    - A cinema watch does not unmonitor a wanted movie: watched history is independent of requests.

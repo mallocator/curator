@@ -18,6 +18,7 @@ type fakeSimkl struct {
 	mu       sync.Mutex
 	refreshs int
 	gotToken string
+	items    string // the all-items answer; empty: the house rules list below
 }
 
 func newFakeSimkl(t *testing.T) (*fakeSimkl, *httptest.Server) {
@@ -36,6 +37,10 @@ func newFakeSimkl(t *testing.T) (*fakeSimkl, *httptest.Server) {
 			json.NewEncoder(w).Encode(map[string]any{"access_token": "access-2", "expires_in": 604800, "token_type": "bearer"})
 		case "/sync/all-items/":
 			f.gotToken = r.Header.Get("Authorization")
+			if f.items != "" {
+				w.Write([]byte(f.items))
+				return
+			}
 			w.Write([]byte(`{
 			 "movies":[
 			  {"status":"completed","movie":{"title":"Seen It","ids":{"tmdb":101}}},
@@ -178,6 +183,42 @@ func TestSimklSyncAppliesHouseRules(t *testing.T) {
 	}
 	if fsimkl.refreshs != 0 || fsimkl.gotToken != "Bearer access-1" {
 		t.Errorf("refreshs %d token %q", fsimkl.refreshs, fsimkl.gotToken)
+	}
+}
+
+// Simkl lists anime seasons as separate titles that can share the show's TMDB ID, and anime films in the same list
+// with either a movie ID or the parent show's.
+func TestSimklSyncAnimeSeasonsAndFilms(t *testing.T) {
+	entry := func(status, animeType string) string {
+		return fmt.Sprintf(`{"status":%q,"anime_type":%q,"show":{"title":"Titan","ids":{"tmdb":"1429"}}}`, status, animeType)
+	}
+	for name, tc := range map[string]struct {
+		anime           []string
+		blocked         bool // on the blocklist before the first sync
+		posted, deleted string
+	}{
+		"dropped season first":           {[]string{entry("dropped", "tv"), entry("watching", "tv")}, false, "[]", "[]"},
+		"dropped season last":            {[]string{entry("completed", "tv"), entry("dropped", "tv")}, false, "[]", "[]"},
+		"existing block removed once":    {[]string{entry("dropped", "tv"), entry("watching", "tv")}, true, "[]", "[tv:1429]"},
+		"all seasons dropped":            {[]string{entry("dropped", "tv"), entry("dropped", "tv")}, false, "[tv:1429]", "[]"},
+		"dropped film":                   {[]string{entry("dropped", "movie")}, false, "[]", "[]"},
+		"completed film":                 {[]string{entry("completed", "movie")}, true, "[]", "[]"},
+		"completed film, dropped season": {[]string{entry("completed", "movie"), entry("dropped", "tv")}, false, "[tv:1429]", "[]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, fsimkl, fsvc, _ := simklApp(t, time.Now())
+			fsimkl.items = `{"anime":[` + strings.Join(tc.anime, ",") + `]}`
+			fsvc.blocklist = map[string]bool{}
+			if tc.blocked {
+				fsvc.blocklist["tv:1429"] = true
+			}
+			for range 4 {
+				a.SimklSync()
+			}
+			if posted, deleted := fmt.Sprint(fsvc.posted), fmt.Sprint(fsvc.deleted); posted != tc.posted || deleted != tc.deleted {
+				t.Errorf("four syncs blocklisted %s and unblocked %s, want %s and %s", posted, deleted, tc.posted, tc.deleted)
+			}
+		})
 	}
 }
 
