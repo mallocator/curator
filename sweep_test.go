@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,6 +158,33 @@ func TestSweepRemovesATorrentOnlyWithoutItsVideos(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(a.Config.SweepRoot, f)); err != nil {
 					t.Errorf("a kept torrent lost a file: %v", err)
 				}
+			}
+		})
+	}
+}
+
+func TestSweepLeavesTorrentsWhoseFilesMayBeElsewhere(t *testing.T) {
+	for _, tc := range []struct {
+		state   string
+		left    int64
+		removed bool
+	}{
+		{state: "moving"},
+		{state: "moving", left: 100},
+		{state: "error", left: 100},
+		{state: "downloading", left: 100},
+		{state: "error", removed: true},
+		{state: "missingFiles", removed: true},
+		{state: "missingFiles", left: 100, removed: true},
+		{state: "stalledUP", removed: true},
+	} {
+		t.Run(fmt.Sprintf("%s, %d bytes left", tc.state, tc.left), func(t *testing.T) {
+			// Only the unfinished name is on disk, so the file looks deleted.
+			a, fq := sweepApp(t, []Torrent{{Hash: "m", Name: "M", State: tc.state, AmountLeft: tc.left}},
+				map[string][]TorrentFile{"m": {{Name: "m.mkv", Priority: 1}}}, "ravi/m.mkv.!qB")
+			a.Sweep()
+			if removed := len(fq.removed) == 1; removed != tc.removed {
+				t.Fatalf("removed %v, want removed = %v", fq.removed, tc.removed)
 			}
 		})
 	}

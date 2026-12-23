@@ -9,8 +9,8 @@ import (
 )
 
 // Sweep removes completed torrents whose videos are all gone, e.g. after the last episode of a season pack was
-// deleted (contentGone). Removing a torrent deletes whatever is left of its files. Paths are qBittorrent's own save paths, so curator must mount the downloads
-// share at the same path as the qBittorrent container (/downloads).
+// deleted (contentGone). Removing a torrent deletes whatever is left of its files. Paths are qBittorrent's own save
+// paths, so curator must mount the downloads share at the same path as the qBittorrent container (/downloads).
 func (a *App) Sweep() {
 	root := filepath.Clean(a.Config.SweepRoot)
 	if entries, err := os.ReadDir(root); err != nil || len(entries) == 0 {
@@ -30,8 +30,11 @@ func (a *App) Sweep() {
 	var gone []Torrent
 	eligible := 0
 	for _, t := range torrents {
-		if t.AmountLeft > 0 && t.State != "moving" && t.State != "error" && t.State != "missingFiles" {
-			continue // still downloading
+		if t.State == "moving" {
+			continue // save_path is already the new folder while the files are still in the old one
+		}
+		if t.AmountLeft > 0 && t.State != "missingFiles" {
+			continue // unfinished, also after an error: files may be in the incomplete folder or named .!qB
 		}
 		if slices.Contains(a.Config.SweepSkipCats, t.Category) {
 			continue // Sonarr/Radarr remove their own torrents

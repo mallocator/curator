@@ -90,7 +90,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 6. **Torrent sweep** (formerly qbittorrent-cleaner): every `SWEEP_INTERVAL`, completed torrents whose videos
    are all gone are removed from qBittorrent, with whatever else is left of them (`.nfo`, subtitles). A season pack
    stays until its last episode is gone; a torrent without a video stays until all its files are gone. Files not
-   selected for download don't count, and a file that can't be checked counts as still there. It checks each
+   selected for download don't count, and a file that can't be checked counts as still there. Torrents qBittorrent is
+   moving and unfinished ones, also those stopped by an error, are left alone, because their files may be in another
+   folder or under a temporary name; one that qBittorrent reports as "missing files" is checked. It checks each
    torrent's own save path, skips categories managed by Sonarr/Radarr, and refuses to run if the downloads share
    looks unmounted or if more than `SWEEP_MAX_REMOVE` torrents, and over half of them, look deleted at once.
 7. **Movies into the archive**: a Radarr movie tagged `MOVIE_ARCHIVE_TAG` (default `archive`), or marked as favourite
