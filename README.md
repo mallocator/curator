@@ -203,6 +203,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
     `SEERR_UPGRADE_DAYS` without another copy curator says so and stops. An issue on a whole season or show, an episode
     without a file in Sonarr, and anything in the archive get one comment and nothing changes.
 
+    **Reopening** a closed or resolved issue starts over, with the full `SEERR_UPGRADE_DAYS`: for a movie, curator looks
+    for a release better than the best version there is now; for an episode, the file that is there now counts as the bad
+    one, and the releases tried before are not taken again. An issue that stayed open after curator gave up or had
+    nothing to do doesn't start again: close it, wait one `SEERR_UPGRADE_INTERVAL`, then reopen it.
+
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside
 `ARCHIVE_DIR`, `ANIME_ARCHIVE_DIR`, `MOVIE_ARCHIVE_DIR` and `PROTECTED_DIRS`. Anything else is refused and logged.

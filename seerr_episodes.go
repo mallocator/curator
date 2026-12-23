@@ -113,7 +113,7 @@ func (a *App) replaceEpisode(is seerrIssue, rec *seerrUpgradeRecord, l *seerrUpg
 		}
 	}
 	if old == nil {
-		rec.Reported = &reportedEpisode{Season: is.Season, Episode: is.Episode, Path: file.Path, Size: file.Size}
+		rec.Reported = &reportedEpisode{Season: is.Season, Episode: is.Episode, Path: file.Path, Size: file.Size, Avoid: rec.Avoid}
 		rec.Reported.avoid(file.SceneName)
 	}
 	rec.Reported.FileID = file.ID // Sonarr read the same file again

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -78,16 +79,18 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 			env.writes = append(env.writes, r.Method+" "+p)
 		}
 		if code := env.fail[r.Method+" "+p]; code != 0 {
-			http.Error(w, "down", code)
+			w.WriteHeader(code)
+			write(map[string]any{})
 			return
 		}
 		switch {
 		case p == "/api/v1/issue":
-			write(map[string]any{"pageInfo": map[string]any{"results": len(env.issues)}, "results": env.issues})
+			write(map[string]any{"pageInfo": map[string]any{"results": len(env.issues)}, "results": append([]map[string]any{}, env.issues...)})
 		case strings.HasSuffix(p, "/comment"):
 			env.comments = append(env.comments, body["message"].(string))
 		case strings.HasSuffix(p, "/resolved"):
 			env.resolved = append(env.resolved, 1)
+			env.issues = slices.DeleteFunc(env.issues, func(is map[string]any) bool { return p == fmt.Sprintf("/api/v1/issue/%v/resolved", is["id"]) })
 		case p == "/api/v3/movie" && r.Method == "GET":
 			var out []map[string]any
 			for _, m := range env.movies {
@@ -302,11 +305,10 @@ func TestSeerrUpgradeRetriesRemoval(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		closed   bool // by hand, instead of giving up
-		stage    string
 		comments int
 	}{
-		{"gave up", false, "gave_up", 2},
-		{"closed by hand", true, "closed", 1},
+		{"gave up", false, 2},
+		{"closed by hand", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, a, now := endSearch(t, tc.closed, http.StatusServiceUnavailable)
@@ -317,8 +319,8 @@ func TestSeerrUpgradeRetriesRemoval(t *testing.T) {
 			a.Radarr, a.Sonarr = nil, NewSonarr(radarr.BaseURL, "k") // Radarr taken out of the settings: it waits
 			a.SeerrUpgrades()
 			a.Radarr = radarr
-			if rec := a.seerrUpgradeLog().items[5]; rec == nil || rec.Stage != tc.stage {
-				t.Fatalf("record %+v, want it kept as %s", rec, tc.stage)
+			if rec := a.seerrUpgradeLog().items[5]; rec == nil || rec.Stage != "closed" {
+				t.Fatalf("record %+v, want it kept as closed", rec)
 			}
 
 			env.fail = nil
@@ -345,6 +347,19 @@ func TestSeerrUpgradeRemovalEndsWhenMovieIsGone(t *testing.T) {
 	}
 }
 
+// wantTakenOver checks that the movie is still in Radarr for the running search and removed when that gives up.
+func wantTakenOver(t *testing.T, env *fakeUpgradeEnv, a *App, now *time.Time) {
+	t.Helper()
+	if len(env.deleted) != 0 || env.movies[99] == nil {
+		t.Fatalf("new search: deleted %v movies %v", env.deleted, env.movies)
+	}
+	*now = now.Add(15 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.deleted) != 1 || len(env.exclusions) != 1 {
+		t.Errorf("gave up again: deleted %v exclusions %v", env.deleted, env.exclusions)
+	}
+}
+
 // A new issue for a movie still to be removed takes the movie over: it stays while that search runs, and goes with it.
 func TestSeerrUpgradeNewIssueTakesOverRemoval(t *testing.T) {
 	for _, closed := range []bool{false, true} {
@@ -354,14 +369,90 @@ func TestSeerrUpgradeNewIssueTakesOverRemoval(t *testing.T) {
 			env.issues = append(env.issues, videoIssue(6, 754, 2))
 			a.SeerrUpgrades()
 			a.SeerrUpgrades()
-			if len(env.deleted) != 0 || env.movies[99] == nil {
-				t.Fatalf("new search: deleted %v movies %v", env.deleted, env.movies)
+			wantTakenOver(t, env, a, now)
+		})
+	}
+}
+
+func TestSeerrUpgradeReopenedIssue(t *testing.T) {
+	for name, end := range map[string]func(*fakeUpgradeEnv, *App, *time.Time){
+		"closed by hand": func(env *fakeUpgradeEnv, _ *App, _ *time.Time) { env.issues = nil },
+		"resolved by curator": func(env *fakeUpgradeEnv, a *App, now *time.Time) {
+			env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), 2)
+			a.SeerrUpgrades()
+			if len(env.resolved) != 1 || len(env.issues) != 0 {
+				t.Fatalf("resolved %v issues %v", env.resolved, env.issues)
 			}
+		},
+		"closed after giving up": func(env *fakeUpgradeEnv, a *App, now *time.Time) {
+			*now = now.Add(4 * 24 * time.Hour) // the download never arrived
+			a.SeerrUpgrades()
 			*now = now.Add(15 * 24 * time.Hour)
 			a.SeerrUpgrades()
-			if len(env.deleted) != 1 || len(env.exclusions) != 1 {
-				t.Errorf("gave up again: deleted %v exclusions %v", env.deleted, env.exclusions)
+			if st := a.seerrUpgradeLog().items[5].Stage; st != "gave_up" {
+				t.Fatalf("stage %q", st)
 			}
+			env.issues = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, a, now := grabForRadarrMovie(t, nil, 2)
+			end(env, a, now)
+			a.SeerrUpgrades() // sees it closed
+			a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+			env.releases = []arrRelease{upRel("FaceOff.2160p.better", 2160, 50, true)}
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			comments := len(env.comments)
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 2 || env.grabbed[1] != "FaceOff.2160p.better" || len(env.comments) != comments+1 {
+				t.Errorf("grabbed %v comments %q, want a new search", env.grabbed, env.comments)
+			}
+		})
+	}
+}
+
+// An issue nobody closed stays finished, also when Seerr can't be asked in between.
+func TestSeerrUpgradeOpenIssueStaysFinished(t *testing.T) {
+	for _, stage := range []string{"gave_up", "declined"} {
+		t.Run(stage, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			if stage == "declined" {
+				env.movies[1404] = radarrFile(1080, 8, *now, 2)
+				env.movies[1404]["movieFile"].(map[string]any)["path"] = "/archive/movies/Face Off (1997).mkv"
+			}
+			a.SeerrUpgrades()
+			*now = now.Add(15 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			comments := len(env.comments)
+			env.movies[1404] = radarrFile(1080, 8, *now, 2)
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+			for _, answer := range []int{0, http.StatusServiceUnavailable, http.StatusOK, 0} { // 200: without a list
+				env.fail = map[string]int{"GET /api/v1/issue": answer}
+				a.SeerrUpgrades()
+				*now = now.Add(seerrUpgradeKeep)
+			}
+			if st := a.seerrUpgradeLog().items[5].Stage; st != stage || len(env.grabbed) != 0 || len(env.comments) != comments {
+				t.Errorf("stage %q grabbed %v comments %q", st, env.grabbed, env.comments)
+			}
+		})
+	}
+}
+
+// The movie curator added stays while the reopened issue is worked on, and goes when that search ends.
+func TestSeerrUpgradeReopenedTakesOverRemoval(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closed by hand %v", closed), func(t *testing.T) {
+			env, a, now := endSearch(t, closed, http.StatusServiceUnavailable)
+			env.issues = nil
+			a.SeerrUpgrades() // still can't be removed
+			env.fail = map[string]int{"GET /api/v3/movie": http.StatusServiceUnavailable}
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			a.SeerrUpgrades()
+			env.fail = nil
+			a.SeerrUpgrades()
+			wantTakenOver(t, env, a, now)
 		})
 	}
 }

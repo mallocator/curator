@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -72,7 +73,7 @@ func (env *episodeEnv) handler(t *testing.T) http.HandlerFunc {
 		id := strings.Split(r.URL.Path, "/")
 		switch {
 		case call == "GET /api/v1/issue":
-			write(map[string]any{"pageInfo": map[string]any{"results": len(env.issues)}, "results": env.issues})
+			write(map[string]any{"pageInfo": map[string]any{"results": len(env.issues)}, "results": append([]map[string]any{}, env.issues...)})
 		case strings.HasSuffix(call, "/comment"):
 			env.comments = append(env.comments, fmt.Sprintf("%s: %s", id[4], body["message"]))
 		case strings.HasSuffix(call, "/resolved"):
@@ -94,7 +95,8 @@ func (env *episodeEnv) handler(t *testing.T) http.HandlerFunc {
 			write(map[string]any{"records": env.history})
 		case strings.HasPrefix(call, "POST /api/v3/history/failed/"):
 			env.failed = append(env.failed, id[5])
-			env.history = append(env.history, arrEvent{ID: 12, EventType: "downloadFailed", Date: "2026-10-25T02:00:00Z", DownloadID: "BAD"})
+			grab := env.history[slices.IndexFunc(env.history, func(h arrEvent) bool { return strconv.Itoa(h.ID) == id[5] })]
+			env.history = append(env.history, arrEvent{ID: 12, EventType: "downloadFailed", Date: "2026-10-27T02:00:00Z", DownloadID: grab.DownloadID})
 		case call == "GET /api/v3/release":
 			env.searches++
 			write(env.releases)
@@ -328,6 +330,34 @@ func TestSeerrEpisodeTwoIssues(t *testing.T) {
 	env.file = &SonarrEpisodeFile{ID: 102, Path: "/downloads/new.mkv"}
 	a.SeerrUpgrades()
 	env.want(t, "imported", []string{"9"}, []string{"good"}, []string{"5", "6"}, "5: L", "6: L", "5: Dow", "5: Done", "6: Done")
+}
+
+// After reopening, the file that is there now is the bad one; the releases tried before stay out.
+func TestSeerrEpisodeReopened(t *testing.T) {
+	env, a, now := newEpisodeEnv(t)
+	env.releases = []arrRelease{epRel("Dark.Matter.S02E08.1080p-BAD", 60), epRel("good", 60), epRel("third", 60)}
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	env.file = &SonarrEpisodeFile{ID: 102, Path: "/downloads/ravi/Dark Matter/S02E08 new.mkv", Size: 900, SceneName: "good"}
+	env.history = append(env.history, arrEvent{ID: 20, EventType: "grabbed", Date: "2026-10-26T10:00:00Z", DownloadID: "GOOD", SourceTitle: "good"},
+		importedEvent(21, "2026-10-26T11:00:00Z", "GOOD", "qBittorrent"))
+	a.SeerrUpgrades()
+	env.want(t, "resolved", []string{"9"}, []string{"good"}, []string{"5"}, "Looking", "Downloading", "Done")
+
+	*now = now.Add(48 * time.Hour)
+	env.issues = []map[string]any{episodeIssue(5, 2, 8)}
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	env.want(t, "reopened", []string{"9", "20"}, []string{"good", "third"}, []string{"5"}, "Looking", "Downloading", "Done", "Looking", "third")
+
+	env.issues = nil // closed by hand
+	a.SeerrUpgrades()
+	env.issues = []map[string]any{episodeIssue(5, 2, 8)}
+	env.releases = append(env.releases, epRel("fourth", 60))
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	env.want(t, "reopened again", []string{"9", "20"}, []string{"good", "third", "fourth"}, []string{"5"},
+		"Looking", "Downloading", "Done", "Looking", "third", "Looking", "fourth")
 }
 
 func TestSeerrEpisodeLeftAlone(t *testing.T) {

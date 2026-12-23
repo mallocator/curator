@@ -33,6 +33,8 @@ import (
 //     SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr (a movie it added is removed again with
 //     its exclusion, tried on every run until Radarr confirms, unless another issue still works on it);
 //   - an issue closed by hand stops the work the same way.
+//   - an issue that is open again after it was closed or resolved starts over; one that stayed open doesn't.
+//
 // Video issues on single episodes: seerr_episodes.go. State of both: SEERR_UPGRADE_STATE_FILE.
 
 const (
@@ -73,6 +75,9 @@ func (s *Seerr) OpenIssues() ([]seerrIssue, error) {
 		}
 		if _, err := s.do("GET", fmt.Sprintf("/api/v1/issue?take=50&skip=%d&sort=added&filter=open", skip), nil, &page); err != nil {
 			return nil, err
+		}
+		if page.Results == nil { // not an empty list: every issue would count as closed
+			return nil, errors.New("seerr answered without a list of issues")
 		}
 		out = append(out, page.Results...)
 		if len(page.Results) == 0 || skip+50 >= page.PageInfo.Results {
@@ -203,7 +208,7 @@ func pickUpgrade(rs []arrRelease, have []mediaVersion) (arrRelease, bool) {
 type seerrUpgradeRecord struct {
 	Tmdb       int       `json:"tmdb"`
 	Title      string    `json:"title,omitempty"`
-	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed, declined (nothing to do)
+	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, declined (nothing to do); closed once the issue is
 	RadarrID   int       `json:"radarr_id,omitempty"`
 	Added      bool      `json:"added,omitempty"`  // curator put the movie into Radarr (remove it again when giving up)
 	Remove     bool      `json:"remove,omitempty"` // finished, but the movie curator added is still to be removed
@@ -216,6 +221,7 @@ type seerrUpgradeRecord struct {
 
 	Kept     *keptMovie       `json:"kept,omitempty"`     // set at the grab for a movie that isn't marked for the archive
 	Reported *reportedEpisode `json:"reported,omitempty"` // episodes only (seerr_episodes.go)
+	Avoid    []string         `json:"avoid,omitempty"`    // reopened episodes: Reported.Avoid from before
 }
 
 // keptMovie is what the record keeps for a movie that stays in Radarr, to recognise its new file.
@@ -258,10 +264,14 @@ func (a *App) SeerrUpgrades() {
 	defer l.save()
 	open := map[int]bool{}
 	for _, is := range issues {
-		if is.IssueType != seerrIssueVideo || is.Status != seerrIssueOpen {
+		if is.IssueType != seerrIssueVideo || is.Status != seerrIssueOpen || open[is.ID] { // a new issue can shift one onto two pages
 			continue
 		}
 		open[is.ID] = true
+		if rec := l.items[is.ID]; rec != nil && (rec.Stage == "closed" || rec.Stage == "done") {
+			log.Printf("Seerr upgrades: issue %d (%s) was reopened; starting over", is.ID, rec.Title)
+			l.items[is.ID] = rec.reopened(a.now())
+		}
 		if is.Media.MediaType == "tv" && a.Sonarr != nil {
 			a.seerrEpisodeIssue(is, l)
 			continue
@@ -290,6 +300,9 @@ func (a *App) SeerrUpgrades() {
 			}
 			rec.Stage, rec.Finished = "closed", a.now()
 		}
+		if !open[id] && (rec.Stage == "gave_up" || rec.Stage == "declined") {
+			rec.Stage = "closed"
+		}
 	}
 	// after the searches, so a new issue for the same movie takes it over first
 	for id, rec := range l.items {
@@ -301,6 +314,19 @@ func (a *App) SeerrUpgrades() {
 			delete(l.items, id)
 		}
 	}
+}
+
+// reopened is the record an issue starts over with. A movie still to be removed from Radarr stays for the new search and
+// goes when that ends; an episode's current file becomes the reported one.
+func (rec *seerrUpgradeRecord) reopened(now time.Time) *seerrUpgradeRecord {
+	n := &seerrUpgradeRecord{Tmdb: rec.Tmdb, Title: rec.Title, Stage: "searching", Started: now, Avoid: rec.Avoid}
+	if rec.Remove {
+		n.Added, n.RadarrID = true, rec.RadarrID
+	}
+	if rec.Reported != nil {
+		n.Avoid = rec.Reported.Avoid
+	}
+	return n
 }
 
 func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
