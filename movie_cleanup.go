@@ -22,6 +22,22 @@ import (
 // errPlaying keeps a queue entry without counting a failed attempt: the file is being played right now, or may be.
 var errPlaying = errors.New("playing right now")
 
+// waitWhilePlaying returns errPlaying if Jellyfin or Plex is playing one of the item's files, or doesn't say.
+func (a *App) waitWhilePlaying(it PendingItem, paths ...string) error {
+	playing, err := a.playingFiles()
+	if err != nil {
+		log.Printf("%s: can't tell whether it is playing, trying again later: %v", it, err)
+		return errPlaying
+	}
+	for _, p := range paths {
+		if playing[strings.ToLower(filepath.Base(p))] {
+			a.debugf("%s: %s is playing, trying again later", it, p)
+			return errPlaying
+		}
+	}
+	return nil
+}
+
 // movieDeleteUser reports whether user (a USER_FOLDERS key) has movie deletion on.
 func (a *App) movieDeleteUser(user string) bool {
 	return slices.ContainsFunc(a.Config.MovieDeleteUsers, func(u string) bool { return userName(u) == userName(user) })
@@ -89,13 +105,8 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 	if keep, err := a.ownerKeeps(it, path); keep {
 		return err == nil, err
 	}
-	playing, err := a.playingFiles()
-	if err != nil {
-		log.Printf("%s: can't tell whether it is playing, trying again later: %v", it, err)
-		return false, errPlaying
-	}
-	if playing[strings.ToLower(filepath.Base(path))] {
-		return false, errPlaying
+	if err := a.waitWhilePlaying(it, path); err != nil {
+		return false, err
 	}
 	if err := a.deletable(path); err != nil {
 		log.Printf("%s: refusing to delete: %v", it, err)

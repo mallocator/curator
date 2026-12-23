@@ -237,19 +237,40 @@ func TestPlexWatchedMoviesWithGuidString(t *testing.T) {
 	}
 }
 
-// A server that doesn't answer the playing check may be playing the movie: it stays, however long that takes, until
-// every configured server says it isn't.
-func TestMovieWaitsForPlayingCheck(t *testing.T) {
-	const file = "/data/Runner (2026) (WEBDL-1080p).mkv"
-	servers := []struct {
-		name, path, playing, idle string
-		use                       func(a *App, url string)
-	}{
+// playingServer is a media server that can be asked whether it plays a file; playing and idle are its answers.
+type playingServer struct {
+	name, path, playing, idle string
+	use                       func(a *App, url string)
+}
+
+// playingServers are Plex and Jellyfin, playing file or nothing.
+func playingServers(file string) []playingServer {
+	return []playingServer{
 		{"plex", "/status/sessions", `{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"file":"` + file + `"}]}]}]}}`,
 			`{"MediaContainer":{"size":0}}`, func(a *App, url string) { a.Plex = NewPlex(url, "/data") }},
 		{"jellyfin", "/Sessions", `[{"NowPlayingItem":{"Path":"` + file + `"}}]`, `[]`,
 			func(a *App, url string) { a.Jellyfin = NewJellyfin(url, "k") }},
 	}
+}
+
+// start runs the server for a; answer gives the status and body for each request.
+func (s playingServer) start(t *testing.T, a *App, answer func() (int, string)) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != s.path {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		status, body := answer()
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	s.use(a, srv.URL)
+}
+
+// A server that doesn't answer the playing check may be playing the movie: it stays, however long that takes, until
+// every configured server says it isn't.
+func TestMovieWaitsForPlayingCheck(t *testing.T) {
 	failures := []struct {
 		name, body string
 		status     int
@@ -258,20 +279,12 @@ func TestMovieWaitsForPlayingCheck(t *testing.T) {
 		{"401", "", http.StatusUnauthorized},
 		{"broken answer", `{"MediaContainer":`, http.StatusOK},
 	}
-	for _, s := range servers {
+	for _, s := range playingServers("/data/Runner (2026) (WEBDL-1080p).mkv") {
 		for _, fail := range failures {
 			t.Run(s.name+" "+fail.name, func(t *testing.T) {
 				status, body := fail.status, fail.body
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path != s.path {
-						t.Errorf("unexpected request %s", r.URL.Path)
-					}
-					w.WriteHeader(status)
-					fmt.Fprint(w, body)
-				}))
-				defer srv.Close()
 				a, f, _ := movieApp(t)
-				s.use(a, srv.URL)
+				s.start(t, a, func() (int, string) { return status, body })
 				watchMovie(a, "mallox", "Runner", 2026, 1377237, 30*time.Hour)
 				kept := func(when string) {
 					t.Helper()

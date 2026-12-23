@@ -306,3 +306,109 @@ func TestTagAction(t *testing.T) {
 		}
 	}
 }
+
+// playedEpisode is a watched episode that is due, in each way curator handles one.
+type playedEpisode struct {
+	name     string
+	file     string // base name of its file
+	archived string // where it goes below ARCHIVE_DIR; "": it is deleted
+	setup    func(t *testing.T) (a *App, path string)
+}
+
+func playedEpisodes() []playedEpisode {
+	const futurama, kitchen = "futurama.s14e10.1080p.mkv", "Hells.Kitchen.US.S25E01.1080p.mkv"
+	sonarr := func(series string, season, episode, fileID int) func(t *testing.T) (*App, string) {
+		return func(t *testing.T) (*App, string) {
+			t.Helper()
+			a, fs := appWithSonarr(t)
+			watch(a, series, season, episode, 25*time.Hour)
+			return a, fs.files[fileID].Path
+		}
+	}
+	byName := func(series string, season, episode int, file string) func(t *testing.T) (*App, string) {
+		return func(t *testing.T) (*App, string) {
+			t.Helper()
+			a, dl := nameRuleApp(t)
+			path := filepath.Join(dl, file)
+			if err := os.WriteFile(path, []byte("episode"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			watch(a, series, season, episode, 25*time.Hour)
+			return a, path
+		}
+	}
+	return []playedEpisode{
+		{"Sonarr, delete", "The Simpsons - S38E02.mkv", "", sonarr("The Simpsons", 38, 2, 11)},
+		{"Sonarr, archive", "Futurama - S11E10.mkv", "Futurama/Futurama - S11E10.mkv", sonarr("Futurama", 11, 10, 21)},
+		{"by name, delete", kitchen, "", byName("Hell's Kitchen (US)", 25, 1, kitchen)},
+		{"by name, archive", futurama, "Futurama/" + futurama, byName("Futurama", 14, 10, futurama)},
+	}
+}
+
+// wantEpisode checks whether the episode waits in the queue with its file and no attempt used, or is done, and
+// whether the archive has a copy.
+func wantEpisode(t *testing.T, when string, a *App, ep playedEpisode, path string, waiting, copied bool) {
+	t.Helper()
+	items := a.Queue.Items()
+	if waiting && (len(items) != 1 || items[0].Attempts != 0) || !waiting && len(items) != 0 {
+		t.Fatalf("%s: queue %+v, want waiting without attempts: %v", when, items, waiting)
+	}
+	if _, err := os.Stat(path); (err == nil) != waiting {
+		t.Fatalf("%s: file: %v, want it there: %v", when, err, waiting)
+	}
+	if ep.archived == "" {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(a.Config.ArchiveDir, ep.archived)); (err == nil) != copied {
+		t.Fatalf("%s: archive copy: %v, want one: %v", when, err, copied)
+	}
+}
+
+// A due episode that is playing, or may be because a server doesn't say, stays until every server says it isn't.
+func TestEpisodeWaitsForPlayingCheck(t *testing.T) {
+	for _, ep := range playedEpisodes() {
+		for _, s := range playingServers("/data/" + ep.file) {
+			t.Run(ep.name+", "+s.name, func(t *testing.T) {
+				a, path := ep.setup(t)
+				status, body := http.StatusServiceUnavailable, ""
+				s.start(t, a, func() (int, string) { return status, body })
+				checkOften(a)
+				wantEpisode(t, "no answer", a, ep, path, true, false)
+				status, body = http.StatusOK, s.playing
+				checkOften(a)
+				wantEpisode(t, "playing", a, ep, path, true, false)
+				body = s.idle
+				a.ProcessDue()
+				wantEpisode(t, "idle", a, ep, path, false, true)
+			})
+		}
+	}
+}
+
+// Copying to the archive can take minutes: an episode someone starts meanwhile is copied, but its file stays until
+// playback ends.
+func TestEpisodeStartedDuringArchiveCopy(t *testing.T) {
+	for _, ep := range playedEpisodes() {
+		if ep.archived == "" {
+			continue
+		}
+		for _, s := range playingServers("/data/" + ep.file) {
+			t.Run(ep.name+", "+s.name, func(t *testing.T) {
+				a, path := ep.setup(t)
+				playing := true
+				s.start(t, a, func() (int, string) {
+					_, err := os.Stat(filepath.Join(a.Config.ArchiveDir, ep.archived))
+					if err == nil && playing {
+						return http.StatusOK, s.playing
+					}
+					return http.StatusOK, s.idle
+				})
+				checkOften(a)
+				wantEpisode(t, "playing since the copy", a, ep, path, true, true)
+				playing = false
+				a.ProcessDue()
+				wantEpisode(t, "idle", a, ep, path, false, true)
+			})
+		}
+	}
+}

@@ -43,6 +43,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      stays unclear which show was watched, the file is kept and the log says `can't tell which show this is` (Sonarr),
      `not using it` (name rules) or `may be of another show` (files).
    - Anything else is left alone.
+   - **An episode that is playing** when it comes due waits until playback ends, like a movie (below), also while Plex
+     or Jellyfin, if configured, doesn't answer that check. One that starts playing during the copy to the archive is
+     deleted from the downloads later.
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
      `watched, not archived: deleted …`, `curator_actions_total{action="movie_deleted"}`). Kept: movies tagged

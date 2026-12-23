@@ -201,8 +201,14 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 }
 
 // applyToFiles deletes, or moves to archiveDst(file) with its subtitles, the episode's videos found by release name in SEARCH_DIRS.
+// While one of them is playing, or may be, all wait for a later check.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
+	if len(files) > 0 {
+		if err := a.waitWhilePlaying(it, files...); err != nil {
+			return err
+		}
+	}
 	for _, f := range unclear {
 		log.Printf("%s: keeping %s: it may be of another show with this name", it, f)
 	}
@@ -259,6 +265,9 @@ func (a *App) moveToArchive(it PendingItem, f, dst string) error {
 	files, err := archiveEpisode(f, dst, 0)
 	if err != nil {
 		return fmt.Errorf("archiving to %s: %w", dst, err)
+	}
+	if err := a.waitWhilePlaying(it, f); err != nil { // the copy can take minutes: ask again
+		return err
 	}
 	slices.Reverse(files)
 	for _, src := range files {
