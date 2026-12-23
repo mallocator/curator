@@ -45,14 +45,21 @@ type queueItem struct {
 // unusableReasons are Sonarr/Radarr import warnings that mean the download will never import.
 var unusableReasons = []string{"executable file", "archive file", "no files found are eligible", "sample"}
 
+// undeterminedSample is their warning when they can't read the running time: the file may be fine, so it stays queued.
+const undeterminedSample = "unable to determine if file is a sample"
+
 func (q queueItem) unusable() string {
 	if q.TrackedState != "importPending" && q.TrackedState != "importBlocked" && q.TrackedState != "importFailed" {
 		return ""
 	}
 	for _, sm := range q.StatusMessages {
 		for _, m := range sm.Messages {
+			lower := strings.ToLower(m)
+			if strings.Contains(lower, undeterminedSample) {
+				continue
+			}
 			for _, r := range unusableReasons {
-				if strings.Contains(strings.ToLower(m), r) {
+				if strings.Contains(lower, r) {
 					return m
 				}
 			}

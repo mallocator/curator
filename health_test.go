@@ -161,6 +161,47 @@ func TestCheckDownloadsRejectsKeptFake(t *testing.T) {
 	}
 }
 
+// "Unable to determine if file is a sample" means the app couldn't read the running time: the file may be fine.
+func TestCheckDownloadsSampleMessages(t *testing.T) {
+	const undetermined = "Unable to determine if file is a sample"
+	tests := []struct {
+		messages []string
+		reject   bool
+	}{
+		{[]string{undetermined}, false},
+		{[]string{"Sample"}, true},
+		{[]string{"Caution: Found executable file with extension: '.exe'"}, true},
+		{[]string{"Found archive file, might need to be extracted"}, true},
+		{[]string{"No files found are eligible for import in /downloads/x"}, true},
+		{[]string{undetermined, "Sample"}, true},
+		{[]string{"Sample", undetermined}, true},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.messages, "+"), func(t *testing.T) {
+			_, qsrv := newFakeQbt(t, []Torrent{{Hash: "aaa", State: "stoppedUP", Progress: 1, Size: 1 << 30}}, nil)
+			items := []map[string]any{{"id": 1, "title": "Download", "downloadId": "AAA", "protocol": "torrent",
+				"trackedDownloadState": "importPending", "statusMessages": []map[string]any{{"messages": tt.messages}}}}
+			fs, ssrv := newFakeQueue(t, items)
+			fr, rsrv := newFakeQueue(t, items)
+			a := newTestApp(t)
+			a.Config.SweepMaxRemove = 5
+			a.Qbt = newTestQbt(t, qsrv.URL, "", "")
+			a.Sonarr = NewSonarr(ssrv.URL, "k")
+			a.Radarr = NewArr(rsrv.URL, "k")
+			a.CheckDownloads()
+			want := ""
+			if tt.reject {
+				want = "1"
+			}
+			for name, f := range map[string]*fakeQueue{"Sonarr": fs, "Radarr": fr} {
+				if strings.Join(f.rejected, ",") != want || len(f.removed) != 0 {
+					t.Errorf("%s: rejected %v removed %v, want rejected %q and none removed", name, f.rejected, f.removed, want)
+				}
+			}
+		})
+	}
+}
+
 // Always Sunny S18E10, 2026-10-12: Sonarr moved the file into the series folder, the database write failed ("database
 // is locked"), and the queue said "No files found are eligible". Such downloads are rescanned, not blocklisted.
 func TestCheckDownloadsHalfFailedImport(t *testing.T) {
