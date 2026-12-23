@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -89,6 +90,12 @@ type arrStatusError struct {
 }
 
 func (e *arrStatusError) Error() string { return e.msg }
+
+// isNotFound reports whether Sonarr/Radarr answered 404: the item is gone.
+func isNotFound(err error) bool {
+	var status *arrStatusError
+	return errors.As(err, &status) && status.Code == http.StatusNotFound
+}
 
 func (s *Arr) do(method, path string, body any, out any) error {
 	var rd io.Reader

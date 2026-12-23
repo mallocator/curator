@@ -274,6 +274,113 @@ func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 	}
 }
 
+// endSearch lets curator add Face/Off for issue 5, then ends the search while Radarr answers the removal with status
+// code. It returns with the movie still in Radarr and curator restarted.
+func endSearch(t *testing.T, closed bool, code int) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+	a.SeerrUpgrades()
+	env.fail = map[string]int{"DELETE /api/v3/movie/99": code}
+	env.writes = nil
+	if closed {
+		env.issues = nil
+	} else {
+		*now = now.Add(15 * 24 * time.Hour)
+	}
+	a.SeerrUpgrades()
+	if len(env.writes) != 1 || env.movies[99] == nil || len(env.exclusions) != 0 {
+		t.Fatalf("removal refused: writes %v movies %v exclusions %v", env.writes, env.movies, env.exclusions)
+	}
+	a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+	return env, a, now
+}
+
+func TestSeerrUpgradeRetriesRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		closed   bool // by hand, instead of giving up
+		stage    string
+		comments int
+	}{
+		{"gave up", false, "gave_up", 2},
+		{"closed by hand", true, "closed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, a, now := endSearch(t, tc.closed, http.StatusServiceUnavailable)
+			env.issues = nil
+			*now = now.Add(seerrUpgradeKeep + time.Hour) // still down when finished entries are forgotten
+			a.SeerrUpgrades()
+			radarr := a.Radarr
+			a.Radarr, a.Sonarr = nil, NewSonarr(radarr.BaseURL, "k") // Radarr taken out of the settings: it waits
+			a.SeerrUpgrades()
+			a.Radarr = radarr
+			if rec := a.seerrUpgradeLog().items[5]; rec == nil || rec.Stage != tc.stage {
+				t.Fatalf("record %+v, want it kept as %s", rec, tc.stage)
+			}
+
+			env.fail = nil
+			a.SeerrUpgrades()
+			a.SeerrUpgrades()
+			if len(env.deleted) != 1 || !strings.Contains(env.deleted[0], "addImportExclusion=true") || len(env.movies) != 0 || len(env.exclusions) != 1 {
+				t.Errorf("deleted %v movies %v exclusions %v, want one removal with the exclusion", env.deleted, env.movies, env.exclusions)
+			}
+			if len(env.comments) != tc.comments {
+				t.Errorf("comments %q, want %d", env.comments, tc.comments)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeRemovalEndsWhenMovieIsGone(t *testing.T) {
+	env, a, _ := endSearch(t, true, http.StatusServiceUnavailable)
+	delete(env.movies, 99)
+	env.fail["DELETE /api/v3/movie/99"] = http.StatusNotFound
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	if len(env.writes) != 2 {
+		t.Errorf("writes %v, want no removal after the 404", env.writes)
+	}
+}
+
+// A new issue for a movie still to be removed takes the movie over: it stays while that search runs, and goes with it.
+func TestSeerrUpgradeNewIssueTakesOverRemoval(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closed by hand %v", closed), func(t *testing.T) {
+			env, a, now := endSearch(t, closed, http.StatusServiceUnavailable)
+			env.fail = nil
+			env.issues = append(env.issues, videoIssue(6, 754, 2))
+			a.SeerrUpgrades()
+			a.SeerrUpgrades()
+			if len(env.deleted) != 0 || env.movies[99] == nil {
+				t.Fatalf("new search: deleted %v movies %v", env.deleted, env.movies)
+			}
+			*now = now.Add(15 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.deleted) != 1 || len(env.exclusions) != 1 {
+				t.Errorf("gave up again: deleted %v exclusions %v", env.deleted, env.exclusions)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeDryRunKeepsRemovalPending(t *testing.T) {
+	env, a, _ := endSearch(t, true, http.StatusServiceUnavailable)
+	env.fail = nil
+	a.Config.DryRun = true
+	a.SeerrUpgrades()
+	if len(env.deleted) != 0 {
+		t.Fatalf("dry run deleted %v", env.deleted)
+	}
+	a.Config.DryRun = false
+	a.SeerrUpgrades()
+	if len(env.deleted) != 1 {
+		t.Errorf("after the dry run: deleted %v", env.deleted)
+	}
+}
+
 // The import exclusion of an archived film stays until Radarr has the movie, whichever step before that fails.
 func TestSeerrUpgradeKeepsExclusionWhenAddingFails(t *testing.T) {
 	for _, tc := range []struct {

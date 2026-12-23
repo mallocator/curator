@@ -161,7 +161,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr
    when its better file is imported. A download that isn't there after 3 days is given up for another search. When Seerr
    doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
-   restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, nothing is grabbed.
+   restores Radarr; closing the issue stops it too. A movie it added is removed from Radarr again with its import
+   exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie. When Jellyfin can't say which versions exist, nothing is grabbed.
    Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
 

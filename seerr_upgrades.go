@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +31,7 @@ import (
 //   - every step is a comment on the issue; it is resolved once the new version is in the archive, or for a movie that
 //     stays in Radarr once its new file is there. Without a better release the search repeats daily for
 //     SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr (a movie it added is removed again with
-//     its exclusion);
+//     its exclusion, tried on every run until Radarr confirms, unless another issue still works on it);
 //   - an issue closed by hand stops the work the same way.
 // Video issues on single episodes: seerr_episodes.go. State of both: SEERR_UPGRADE_STATE_FILE.
 
@@ -206,7 +205,8 @@ type seerrUpgradeRecord struct {
 	Title      string    `json:"title,omitempty"`
 	Stage      string    `json:"stage"` // searching, grabbed, done, gave_up, closed, declined (episodes: nothing to do)
 	RadarrID   int       `json:"radarr_id,omitempty"`
-	Added      bool      `json:"added,omitempty"` // curator put the movie into Radarr (remove it again when giving up)
+	Added      bool      `json:"added,omitempty"`  // curator put the movie into Radarr (remove it again when giving up)
+	Remove     bool      `json:"remove,omitempty"` // finished, but the movie curator added is still to be removed
 	Started    time.Time `json:"started"`
 	LastSearch time.Time `json:"last_search,omitzero"`
 	GrabbedAt  time.Time `json:"grabbed_at,omitzero"`
@@ -306,12 +306,18 @@ func (a *App) SeerrUpgrades() {
 		if !open[id] && (rec.Stage == "searching" || rec.Stage == "grabbed") {
 			log.Printf("Seerr upgrades: issue %d (%s) was closed; stopping", id, rec.Title)
 			if rec.Stage == "searching" {
-				a.seerrUpgradeRestore(rec)
+				rec.Remove = rec.Added
 			}
 			rec.Stage, rec.Finished = "closed", a.now()
 		}
+	}
+	// after the searches, so a new issue for the same movie takes it over first
+	for id, rec := range l.items {
+		if rec.Remove && a.Radarr != nil {
+			a.seerrUpgradeRestore(rec, l)
+		}
 		// an issue still open keeps its entry, or it would start all over
-		if !open[id] && !rec.Finished.IsZero() && a.now().Sub(rec.Finished) > seerrUpgradeKeep {
+		if !open[id] && !rec.Remove && !rec.Finished.IsZero() && a.now().Sub(rec.Finished) > seerrUpgradeKeep {
 			delete(l.items, id)
 		}
 	}
@@ -327,7 +333,7 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 			title = "this movie"
 		}
 		a.seerrComment(is.ID, fmt.Sprintf("No better version of %s turned up in %d days, so I stopped looking. Report a new Video issue to try again.", title, a.Config.SeerrUpgradeDays))
-		a.seerrUpgradeRestore(rec)
+		rec.Remove = rec.Added
 		rec.Stage, rec.Finished = "gave_up", a.now()
 		metrics.Inc("curator_actions_total", "action", "seerr_upgrade_gave_up")
 		return
@@ -458,8 +464,7 @@ func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) {
 	}
 	var m radarrMovie
 	err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie/%d", rec.RadarrID), nil, &m)
-	var status *arrStatusError
-	if errors.As(err, &status) && status.Code == http.StatusNotFound {
+	if isNotFound(err) {
 		log.Printf("Seerr upgrades: %s has left Radarr; resolving issue %d", rec.Title, is.ID)
 		if rec.Kept != nil { // it wasn't marked for the archive at the grab
 			finish(fmt.Sprintf("%s is no longer in Radarr (archived, or deleted after watching), so I stopped here. Report a new Video issue to look for a better version again.", rec.Title))
@@ -623,15 +628,30 @@ func (a *App) seerrUpgradeTargets(is seerrIssue) (int, string, []int, error) {
 }
 
 // seerrUpgradeRestore removes a movie curator added (and nothing was grabbed for) and restores its import exclusion.
-func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord) {
-	if !rec.Added || rec.RadarrID == 0 || a.Config.DryRun {
+// Until Radarr confirms, rec stays marked and the next run tries again. Another issue working on the movie takes it over.
+func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
+	for id, o := range l.items {
+		if o.RadarrID == rec.RadarrID && (o.Stage == "searching" || o.Stage == "grabbed") {
+			log.Printf("Seerr upgrades: %s stays in Radarr for issue %d", rec.Title, id)
+			o.Added, rec.Remove = true, false
+			return
+		}
+	}
+	if a.Config.DryRun {
+		log.Printf("[dry run] Seerr upgrades: would remove %s from Radarr again", rec.Title)
 		return
 	}
-	if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=false&addImportExclusion=true", rec.RadarrID), nil, nil); err != nil {
-		log.Printf("Seerr upgrades: removing %s from Radarr again: %v", rec.Title, err)
+	err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=false&addImportExclusion=true", rec.RadarrID), nil, nil)
+	switch {
+	case isNotFound(err):
+		log.Printf("Seerr upgrades: %s has already left Radarr", rec.Title)
+	case err != nil:
+		log.Printf("Seerr upgrades: removing %s from Radarr again: %v (trying again next run)", rec.Title, err)
 		return
+	default:
+		log.Printf("Seerr upgrades: removed %s from Radarr again (exclusion restored)", rec.Title)
 	}
-	log.Printf("Seerr upgrades: removed %s from Radarr again (exclusion restored)", rec.Title)
+	rec.Remove = false
 }
 
 // seerrComment comments on an issue and reports whether that worked (in a dry run it is only logged).
