@@ -146,6 +146,18 @@ func (q *Queue) Remove(it PendingItem) {
 	q.saveLocked()
 }
 
+// RemoveUnlessWatched removes the item, unless another account's viewing was added since Due returned it.
+func (q *Queue) RemoveUnlessWatched(it PendingItem) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items[it.Key()].Watchers) > len(it.Watchers) {
+		return false
+	}
+	delete(q.items, it.Key())
+	q.saveLocked()
+	return true
+}
+
 // Failed counts a failed attempt and returns the new count.
 func (q *Queue) Failed(it PendingItem) int {
 	q.mu.Lock()

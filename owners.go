@@ -18,6 +18,9 @@ import (
 // errOwnerWait keeps a queue entry without counting a failed attempt: the owner watched, but within the grace period.
 var errOwnerWait = errors.New("owner's grace period not over")
 
+// errNotOwner keeps the file: its owner hasn't watched it. The queue entry goes, unless someone else watched meanwhile.
+var errNotOwner = errors.New("not watched by the owner")
+
 // watcherUser returns the USER_FOLDERS key an account belongs to, or "".
 func (a *App) watcherUser(account string) string {
 	n := normalizeTitle(account)
@@ -59,17 +62,17 @@ func (a *App) ownerCheck(it PendingItem, path string) (ok, wait bool, why string
 	return false, false, fmt.Sprintf("it's in %s's folder and was watched only by %s", owner, strings.Join(who, ", "))
 }
 
-// ownerKeeps runs ownerCheck before a delete. keep=true: the file stays, with errOwnerWait while the owner's grace
-// period runs, else logged and counted as kept_not_owner.
-func (a *App) ownerKeeps(it PendingItem, path string) (keep bool, err error) {
+// ownerKeeps runs ownerCheck before a delete. An error keeps the file: errOwnerWait while the owner's grace period
+// runs, else errNotOwner, logged and counted as kept_not_owner.
+func (a *App) ownerKeeps(it PendingItem, path string) error {
 	ok, wait, why := a.ownerCheck(it, path)
 	if ok {
-		return false, nil
+		return nil
 	}
 	if wait {
-		return true, errOwnerWait
+		return errOwnerWait
 	}
 	log.Printf("%s: keeping %s: %s", it, path, why)
 	metrics.Inc("curator_actions_total", "action", "kept_not_owner")
-	return true, nil
+	return errNotOwner
 }

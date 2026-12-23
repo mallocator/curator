@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -253,6 +254,7 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 // applyToFiles deletes, or moves to archiveDst(file) with its subtitles, the episode's videos found by release name in SEARCH_DIRS.
 // While one of them is playing, or may be, all wait for a later check. Samples are never archived; they are deleted with
 // the last of the episode's videos, and without one a sample stays when archiving.
+// It returns errNotOwner if one stays because its owner hasn't watched it; the others are handled all the same.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
 	if len(files) > 0 {
@@ -267,6 +269,7 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 		log.Printf("%s: no file found in %s (already moved or deleted?)", it, strings.Join(a.Config.SearchDirs, ", "))
 		return nil
 	}
+	var kept error
 	var samples []string
 	if action == "archive" {
 		files, samples = splitSamples(it, files)
@@ -282,12 +285,13 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			continue
 		}
 		if action != "archive" {
-			keep, err := a.ownerKeeps(it, f)
+			err := a.ownerKeeps(it, f)
+			if errors.Is(err, errNotOwner) {
+				kept = err
+				continue
+			}
 			if err != nil {
 				return err
-			}
-			if keep {
-				continue
 			}
 		}
 		if action == "archive" {
@@ -323,7 +327,7 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			metrics.Add("curator_freed_bytes_total", float64(size))
 		}
 	}
-	return nil
+	return kept
 }
 
 // moveToArchive copies the video f to dst and its subtitles next to it, then removes them and the samples from the

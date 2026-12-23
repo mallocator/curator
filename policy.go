@@ -23,6 +23,12 @@ func (a *App) ProcessDue() {
 		if errors.Is(err, errOwnerWait) || errors.Is(err, errPlaying) {
 			continue // the owner watched it recently, or it's playing: due later, not a failure
 		}
+		if errors.Is(err, errNotOwner) {
+			if !a.Queue.RemoveUnlessWatched(it) {
+				log.Printf("%s: someone else watched it meanwhile, deciding again on the next check", it)
+			}
+			continue
+		}
 		if errors.Is(err, errOutage) || errors.Is(err, errNoSuchUser) || errors.Is(err, errUnclearFavorite) {
 			log.Printf("%s: %v (will retry, not counted as an attempt)", it, err)
 			continue
@@ -99,8 +105,8 @@ func (a *App) apply(it PendingItem) (bool, error) {
 		return true, nil
 	}
 	if action == "delete" {
-		if keep, err := a.ownerKeeps(it, file.Path); keep {
-			return err == nil, err
+		if err := a.ownerKeeps(it, file.Path); err != nil {
+			return false, err
 		}
 	}
 	return a.applySonarrFile(it, inFile, file, action, archiveDst)

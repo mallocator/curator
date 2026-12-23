@@ -66,7 +66,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      count as watched for the upgrade search. The watched poll includes movies then.
    - **Only the owner's viewing deletes** (`WATCHERS`): a file in a user's folder (`USER_FOLDERS`) is deleted only after
      that user watched it, and the grace period counts from their viewing; someone else's viewing keeps it (logged as
-     `keeping … watched only by …`, metric `curator_actions_total{action="kept_not_owner"}`). `WATCHERS` maps the
+     `keeping … watched only by …`, metric `curator_actions_total{action="kept_not_owner"}`). An item
+     that another account finishes while the cleanup is keeping it stays queued for the next check. `WATCHERS` maps the
      accounts that report viewings to `USER_FOLDERS` keys: Jellyfin user names, Plex account titles (webhook) and
      `owner` (the Plex poll). Archiving (keeps a copy), files outside every user folder and queue entries from before
      v2.17 keep the old rule (any viewing counts), as does everything while `WATCHERS` is empty.

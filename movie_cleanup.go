@@ -103,8 +103,8 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 		log.Printf("%s: keeping %s: can't tell who watched it (WATCHERS)", it, path)
 		return true, nil
 	}
-	if keep, err := a.ownerKeeps(it, path); keep {
-		return err == nil, err
+	if err := a.ownerKeeps(it, path); err != nil {
+		return false, err
 	}
 	if err := a.waitWhilePlaying(it, path); err != nil {
 		return false, err

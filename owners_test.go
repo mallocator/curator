@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -221,6 +223,109 @@ func TestByNameFilesNeedTheOwner(t *testing.T) {
 	a.ProcessDue()
 	if _, err := os.Stat(f); !os.IsNotExist(err) {
 		t.Fatal("Ravi watched it: the file should be gone")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// duringCleanup runs f at the first request a cleanup sends to app, when it already holds its copy of the due items.
+func duringCleanup(app *Arr, f func()) {
+	var once sync.Once
+	app.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		once.Do(f)
+		return http.DefaultTransport.RoundTrip(r)
+	})
+}
+
+func TestOwnersViewingDuringTheCleanupCounts(t *testing.T) {
+	a, fs := appWithOwners(t, houseWatchers)
+	watchBy(a, "Alice", "The Simpsons", 38, 2, 30*time.Hour)
+	duringCleanup(a.Sonarr.arr(), func() { watchBy(a, "mallox", "The Simpsons", 38, 2, 0) })
+	a.ProcessDue()
+	if items := a.Queue.Items(); len(fs.deleted) != 0 || len(items) != 1 || len(items[0].Watchers) != 2 || items[0].Attempts != 0 {
+		t.Fatalf("Ravi's viewing arrived meanwhile: deleted %v, queue %+v", fs.deleted, items)
+	}
+	watched := a.now()
+	a.Now = func() time.Time { return watched.Add(23 * time.Hour) }
+	a.ProcessDue()
+	if len(fs.deleted) != 0 || len(a.Queue.Items()) != 1 {
+		t.Fatalf("within Ravi's grace period: deleted %v, queue %+v", fs.deleted, a.Queue.Items())
+	}
+	a.Now = func() time.Time { return watched.Add(24 * time.Hour) }
+	a.ProcessDue()
+	if fmt.Sprint(fs.deleted) != "[11]" || len(a.Queue.Items()) != 0 {
+		t.Fatalf("after Ravi's grace period: deleted %v, queue %+v", fs.deleted, a.Queue.Items())
+	}
+}
+
+func TestOwnersViewingOfMovieDuringTheCleanupCounts(t *testing.T) {
+	a, f, _ := movieApp(t)
+	watchMovie(a, "Alice", "Runner", 2026, 1377237, 30*time.Hour)
+	duringCleanup(a.Radarr, func() { watchMovie(a, "mallox", "Runner", 2026, 1377237, 0) })
+	a.ProcessDue()
+	if items := a.Queue.Items(); f.deletedIDs() != "" || len(items) != 1 || len(items[0].Watchers) != 2 {
+		t.Fatalf("Ravi's viewing arrived meanwhile: deleted %q, queue %+v", f.deletedIDs(), items)
+	}
+	later := a.now().Add(24 * time.Hour)
+	a.Now = func() time.Time { return later }
+	a.ProcessDue()
+	if f.deletedIDs() != "1" || len(a.Queue.Items()) != 0 {
+		t.Fatalf("after Ravi's grace period: deleted %q, queue %+v", f.deletedIDs(), a.Queue.Items())
+	}
+}
+
+// Of two files found by name, the one outside the user folders goes at once; the one in Ravi's waits for his viewing.
+func TestOwnersViewingOfNamedFilesDuringTheCleanupCounts(t *testing.T) {
+	a, _ := appWithSonarr(t)
+	ravi, shared := t.TempDir(), t.TempDir()
+	name := "MobLand.S02E03.1080p.WEB.h264-GRP.mkv"
+	for _, dir := range []string{ravi, shared} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return os.IsNotExist(err)
+	}
+	a.Config.SearchDirs = []string{ravi, shared}
+	a.Config.DeleteShows = []string{"MobLand"}
+	a.Config.UserFolders = map[string]string{"1-mallox": ravi}
+	a.Config.Watchers = houseWatchers
+	watchBy(a, "Alice", "MobLand", 2, 3, 30*time.Hour)
+	duringCleanup(a.Sonarr.arr(), func() { watchBy(a, "mallox", "MobLand", 2, 3, 0) })
+	a.ProcessDue()
+	if gone(ravi) || !gone(shared) || len(a.Queue.Items()) != 1 {
+		t.Fatalf("Ravi's file gone: %v, shared file gone: %v, queue %+v", gone(ravi), gone(shared), a.Queue.Items())
+	}
+	later := a.now().Add(24 * time.Hour)
+	a.Now = func() time.Time { return later }
+	a.ProcessDue()
+	if !gone(ravi) || len(a.Queue.Items()) != 0 {
+		t.Fatalf("after Ravi's grace period: file gone: %v, queue %+v", gone(ravi), a.Queue.Items())
+	}
+}
+
+func TestHandledItemLeavesDespiteViewingDuringTheCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, series string
+		season, episode             int
+		deleted                     string
+	}{
+		{"deleted", "mallox", "Alice", "The Simpsons", 38, 2, "[11]"},
+		{"archived", "Alice", "mallox", "Futurama", 11, 10, "[21]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fs := appWithOwners(t, houseWatchers)
+			watchBy(a, tc.first, tc.series, tc.season, tc.episode, 30*time.Hour)
+			duringCleanup(a.Sonarr.arr(), func() { watchBy(a, tc.second, tc.series, tc.season, tc.episode, 0) })
+			a.ProcessDue()
+			if fmt.Sprint(fs.deleted) != tc.deleted || len(a.Queue.Items()) != 0 {
+				t.Fatalf("deleted %v, queue %+v", fs.deleted, a.Queue.Items())
+			}
+		})
 	}
 }
 
