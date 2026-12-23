@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // maxAttempts is how often an item may fail before it leaves the queue: about two hours with the default 5-minute
@@ -154,7 +155,7 @@ func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *S
 	})
 }
 
-// applySonarrFile archives (copy, then delete) or deletes an episode file Sonarr tracks. All episodes in the file
+// applySonarrFile archives (copy with its subtitles, then delete) or deletes an episode file Sonarr tracks. All episodes in the file
 // (episodeIDs) are unmonitored before the delete: a monitored episode without a file is downloaded again. If a step
 // fails, the later ones wait for the next check, which starts over; an archive copy that is already there counts as done.
 func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
@@ -166,10 +167,11 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 			log.Printf("[dry run] %s: would copy %s to %s, then delete it in Sonarr", it, file.Path, dst)
 			return true, nil
 		}
-		if err := copyFile(file.Path, dst, file.Size); err != nil {
+		files, err := archiveEpisode(file.Path, dst, file.Size)
+		if err != nil {
 			return false, fmt.Errorf("archiving to %s: %w", dst, err)
 		}
-		log.Printf("%s: archived to %s", it, dst)
+		log.Printf("%s: archived to %s (%d file(s))", it, dst, len(files))
 	} else if a.Config.DryRun {
 		log.Printf("[dry run] %s: would delete %s in Sonarr", it, file.Path)
 		return true, nil
@@ -192,6 +194,23 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 	metrics.Inc("curator_actions_total", "action", counted)
 	metrics.Add("curator_freed_bytes_total", float64(file.Size))
 	return true, nil
+}
+
+// archiveEpisode copies an episode's video to dst and its subtitles next to it, and returns the files it copied. The
+// video must have wantSize bytes, if that is known (not 0).
+func archiveEpisode(video, dst string, wantSize int64) ([]string, error) {
+	st, err := os.Stat(video)
+	if err != nil {
+		return nil, err
+	}
+	if wantSize > 0 && st.Size() != wantSize {
+		return nil, fmt.Errorf("source size %d, expected %d", st.Size(), wantSize)
+	}
+	files, err := episodeFiles(video)
+	if err != nil {
+		return nil, err
+	}
+	return files, copyToArchive(files, strings.TrimSuffix(dst, filepath.Ext(dst)))
 }
 
 // copyFile delegates archive writes when the main process has read-only archive mounts.

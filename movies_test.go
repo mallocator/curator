@@ -94,7 +94,7 @@ func TestArchiveNameClashCopiesNothing(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "Heat (1995).mkv")
 	os.WriteFile(src, []byte("new copy"), 0644)
 	os.WriteFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), []byte("old"), 0644)
-	if err := a.copyToArchive([]string{src}, "Heat (1995)"); err == nil {
+	if err := copyToArchive([]string{src}, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995)")); err == nil {
 		t.Error("a different file with the same name must not be overwritten")
 	}
 	if b, _ := os.ReadFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv")); string(b) != "old" {

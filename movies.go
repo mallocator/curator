@@ -205,6 +205,39 @@ func movieFiles(path string) ([]string, error) {
 	return files, nil
 }
 
+// episodeFiles returns the episode's video and its subtitles: the video's name, a dot, then anything but another
+// episode ("S01E01.en.srt", not "S01E010.en.srt" or "S01E01-E02.en.srt"). A show's folder holds many videos, so a
+// subtitle that fits another one's longer name ("S01E01.Extended.en.srt") is that one's.
+func episodeFiles(video string) ([]string, error) {
+	files, err := movieFiles(video)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Dir(video))
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSuffix(filepath.Base(video), filepath.Ext(video)) + "."
+	var longer []string
+	for _, e := range entries {
+		ext := filepath.Ext(e.Name())
+		if other := strings.TrimSuffix(e.Name(), ext) + "."; slices.Contains(videoExts, strings.ToLower(ext)) &&
+			other != prefix && strings.HasPrefix(other, prefix) {
+			longer = append(longer, other)
+		}
+	}
+	own := files[:1]
+	for _, f := range files[1:] {
+		name := filepath.Base(f)
+		rest, ok := strings.CutPrefix(name, prefix)
+		if ok && !releaseToken.MatchString("."+rest) &&
+			!slices.ContainsFunc(longer, func(other string) bool { return strings.HasPrefix(name, other) }) {
+			own = append(own, f)
+		}
+	}
+	return own, nil
+}
+
 // ArchiveMovies moves the Radarr movies tagged for the archive. Runs every CHECK_INTERVAL.
 func (a *App) ArchiveMovies() {
 	if a.Radarr == nil || a.Config.MovieArchiveDir == "" {
@@ -269,7 +302,7 @@ func (a *App) ArchiveMovies() {
 			log.Printf("[dry run] Archive: would copy %d file(s) of %s (%s) to %s as %q and remove it from Radarr", len(files), name, why, a.Config.MovieArchiveDir, stem)
 			continue
 		}
-		if err := a.copyToArchive(files, stem); err != nil {
+		if err := copyToArchive(files, filepath.Join(a.Config.MovieArchiveDir, stem)); err != nil {
 			log.Printf("Archive: %s: %v", name, err)
 			continue
 		}
@@ -290,18 +323,18 @@ func (a *App) ArchiveMovies() {
 	}
 }
 
-// archiveName is the archive file name for f: the movie (files[0]) becomes stem+ext, its subtitles keep their
-// suffix after the movie's old name (".en.srt").
+// archiveName is the archive path for f: the video (files[0]) becomes stem+ext, its subtitles keep their suffix after
+// the video's old name (".en.srt").
 func archiveName(files []string, f, stem string) string {
 	old := strings.TrimSuffix(filepath.Base(files[0]), filepath.Ext(files[0]))
 	return stem + strings.TrimPrefix(filepath.Base(f), old)
 }
 
-// copyToArchive copies files into the archive root under the archive name. An existing file of a different size is a
-// name clash: nothing is copied then, so the owner can sort it out.
-func (a *App) copyToArchive(files []string, stem string) error {
+// copyToArchive copies a video and its subtitles into the archive as stem (a path without extension). An existing file
+// of a different size is a name clash: nothing is copied then, so the owner can sort it out.
+func copyToArchive(files []string, stem string) error {
 	for _, f := range files {
-		dst := filepath.Join(a.Config.MovieArchiveDir, archiveName(files, f, stem))
+		dst := archiveName(files, f, stem)
 		st, err := os.Stat(f)
 		if err != nil {
 			return err
@@ -315,7 +348,7 @@ func (a *App) copyToArchive(files []string, stem string) error {
 		if err != nil {
 			return err
 		}
-		if err := copyFile(f, filepath.Join(a.Config.MovieArchiveDir, archiveName(files, f, stem)), st.Size()); err != nil {
+		if err := copyFile(f, archiveName(files, f, stem), st.Size()); err != nil {
 			return err
 		}
 	}

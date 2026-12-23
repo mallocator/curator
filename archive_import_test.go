@@ -74,6 +74,26 @@ func TestArchiveImporterBoundary(t *testing.T) {
 	}
 }
 
+// serveImporter runs the importer on a unix socket until the test ends, and returns the socket's path.
+func serveImporter(t *testing.T, a *archiveImporter) string {
+	t.Helper()
+	// macOS's UNIX socket path limit is shorter than Go's test temp paths.
+	dir, err := os.MkdirTemp("/tmp", "curator-socket-") //nolint:usetesting // macOS socket paths must fit sockaddr_un; t.TempDir paths exceed it.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "import.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: archiveImportHandler(a), ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { server.Close() })
+	return socket
+}
+
 func TestArchiveImportSocket(t *testing.T) {
 	dir := t.TempDir()
 	source, dest := filepath.Join(dir, "downloads"), filepath.Join(dir, "archive")
@@ -86,20 +106,7 @@ func TestArchiveImportSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	// macOS's UNIX socket path limit is shorter than Go's test temp paths.
-	socketDir, err := os.MkdirTemp("/tmp", "curator-socket-") //nolint:usetesting // macOS socket paths must fit sockaddr_un; t.TempDir paths exceed it.
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(socketDir)
-	socket := filepath.Join(socketDir, "import.sock")
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: archiveImportHandler(a), ReadHeaderTimeout: time.Second}
-	go func() { _ = server.Serve(listener) }()
-	defer server.Close()
+	socket := serveImporter(t, a)
 	t.Setenv("ARCHIVE_IMPORT_SOCKET", socket)
 	if err := copyFile(src, filepath.Join(dest, "movie"), 3); err != nil {
 		t.Fatal(err)

@@ -200,7 +200,7 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 	})
 }
 
-// applyToFiles deletes, or moves to archiveDst(file), the episode's files found by release name in SEARCH_DIRS.
+// applyToFiles deletes, or moves to archiveDst(file) with its subtitles, the episode's videos found by release name in SEARCH_DIRS.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
 	for _, f := range unclear {
@@ -230,19 +230,9 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 				log.Printf("[dry run] %s: would move %s to %s", it, f, dst)
 				continue
 			}
-			st, err := os.Stat(f)
-			if err != nil {
+			if err := a.moveToArchive(it, f, dst); err != nil {
 				return err
 			}
-			if err := copyFile(f, dst, st.Size()); err != nil {
-				return fmt.Errorf("archiving to %s: %w", dst, err)
-			}
-			if err := os.Remove(f); err != nil {
-				return err
-			}
-			log.Printf("%s: moved %s to %s", it, f, dst)
-			metrics.Inc("curator_actions_total", "action", "file_archived")
-			metrics.Add("curator_freed_bytes_total", float64(st.Size()))
 		} else {
 			if a.Config.DryRun {
 				log.Printf("[dry run] %s: would delete %s", it, f)
@@ -260,5 +250,32 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			metrics.Add("curator_freed_bytes_total", float64(size))
 		}
 	}
+	return nil
+}
+
+// moveToArchive copies the video f to dst and its subtitles next to it, then removes them from the downloads. The video
+// goes last: while it is there, the next check finds it and finishes a removal that failed.
+func (a *App) moveToArchive(it PendingItem, f, dst string) error {
+	files, err := archiveEpisode(f, dst, 0)
+	if err != nil {
+		return fmt.Errorf("archiving to %s: %w", dst, err)
+	}
+	slices.Reverse(files)
+	for _, src := range files {
+		if err := a.deletable(src); err != nil {
+			log.Printf("%s: archived, but refusing to delete: %v", it, err)
+			continue
+		}
+		st, err := os.Stat(src)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(src); err != nil {
+			return err
+		}
+		metrics.Add("curator_freed_bytes_total", float64(st.Size()))
+	}
+	log.Printf("%s: moved %s to %s (%d file(s))", it, f, dst, len(files))
+	metrics.Inc("curator_actions_total", "action", "file_archived")
 	return nil
 }
