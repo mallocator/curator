@@ -71,25 +71,11 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 		return true, nil
 	}
 	path := m.MovieFile.Path
-	tags, err := a.Radarr.TagMap()
-	if err != nil {
+	if why, err := a.archiveMark(*m); err != nil {
 		return false, err
-	}
-	for _, id := range m.Tags {
-		if tags[id] == a.Config.MovieArchiveTag {
-			log.Printf("%s: tagged %s, keeping it for the archive", it, a.Config.MovieArchiveTag)
-			return true, nil
-		}
-	}
-	if a.Jellyfin != nil && len(a.Config.JellyfinArchiveUsers) > 0 {
-		fav, err := a.Jellyfin.FavoriteMovies(a.Config.JellyfinArchiveUsers)
-		if err != nil {
-			return false, fmt.Errorf("jellyfin favourites: %w", err) // a ♥ must never be missed
-		}
-		if fav[m.TmdbID] {
-			log.Printf("%s: favourite in Jellyfin, keeping it for the archive", it)
-			return true, nil
-		}
+	} else if why != "" {
+		log.Printf("%s: %s, keeping it for the archive", it, why)
+		return true, nil
 	}
 	owner := a.folderUser(path, a.Config.MovieSubdir)
 	if owner == "" || !a.movieDeleteUser(owner) {

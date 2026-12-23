@@ -34,9 +34,10 @@ type radarrMovie struct {
 		Title string `json:"title"`
 	} `json:"collection"`
 	MovieFile *struct {
-		Path      string `json:"path"`
-		Size      int64  `json:"size"`
-		Edition   string `json:"edition"`
+		Path      string    `json:"path"`
+		Size      int64     `json:"size"`
+		DateAdded time.Time `json:"dateAdded"`
+		Edition   string    `json:"edition"`
 		Languages []struct {
 			Name string `json:"name"`
 		} `json:"languages"`
@@ -46,6 +47,29 @@ type radarrMovie struct {
 			} `json:"quality"`
 		} `json:"quality"`
 	} `json:"movieFile"`
+}
+
+// archiveMark says why a movie is marked for the archive: its tag or a favourite in Jellyfin; "" when it isn't.
+func (a *App) archiveMark(m radarrMovie) (string, error) {
+	tags, err := a.Radarr.TagMap()
+	if err != nil {
+		return "", err
+	}
+	for _, id := range m.Tags {
+		if tags[id] == a.Config.MovieArchiveTag {
+			return "tagged " + a.Config.MovieArchiveTag, nil
+		}
+	}
+	if a.Jellyfin != nil && len(a.Config.JellyfinArchiveUsers) > 0 {
+		fav, err := a.Jellyfin.FavoriteMovies(a.Config.JellyfinArchiveUsers)
+		if err != nil {
+			return "", fmt.Errorf("jellyfin favourites: %w", err) // a ♥ must never be missed
+		}
+		if fav[m.TmdbID] {
+			return "favourite in Jellyfin", nil
+		}
+	}
+	return "", nil
 }
 
 // archiveStem is the archive name of a Radarr movie (archive_names.go). A movie file that is in the archive already,

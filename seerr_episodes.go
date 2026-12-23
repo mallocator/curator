@@ -258,14 +258,8 @@ func otherCopy(r arrRelease, score int) bool {
 
 // episodeReplaced: another file is in; resolve the issue, then say so.
 func (a *App) episodeReplaced(is seerrIssue, rec *seerrUpgradeRecord, file *SonarrEpisodeFile) error {
-	if err := a.Seerr.ResolveIssue(is.ID); err != nil {
-		return err
-	}
-	log.Printf("Seerr episodes: %s has a new file (%s); resolved issue %d", rec.Title, file.Path, is.ID)
-	a.seerrComment(is.ID, fmt.Sprintf("Done: %s has a new file (%s).", rec.Title, filepath.Base(file.Path)))
-	rec.Stage, rec.Finished = "done", a.now()
-	metrics.Inc("curator_actions_total", "action", "seerr_episode_replaced")
-	return nil
+	log.Printf("Seerr episodes: %s has a new file (%s); resolving issue %d", rec.Title, file.Path, is.ID)
+	return a.seerrResolve(is, rec, "seerr_episode_replaced", fmt.Sprintf("Done: %s has a new file (%s).", rec.Title, filepath.Base(file.Path)))
 }
 
 // finishEpisode ends the work on an issue with a comment; without the comment it stays open for the next run.

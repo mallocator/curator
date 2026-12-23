@@ -146,8 +146,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    archive tag and the reporter's user tag (lifting the import exclusion of an archived film), searches, and grabs the
    first release Radarr approves that beats the best existing version (Jellyfin's archive copies and Radarr's file): a
    higher resolution, or the same at 1.5x the size. The archive step then copies it next to the old version (nothing in
-   the archive is replaced) and Jellyfin merges them. Each step is an issue comment; the issue is resolved when the new
-   version is in the archive. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
+   the archive is replaced) and Jellyfin merges them. A movie Radarr already has keeps its tags: without the archive tag
+   or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there. Each step
+   is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr
+   when its better file is imported. A download that isn't there after 3 days is given up for another search. When Seerr
+   doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
    restores Radarr; closing the issue stops it too. When Jellyfin can't say which versions exist, nothing is grabbed.
    Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.

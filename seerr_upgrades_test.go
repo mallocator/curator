@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -58,6 +60,7 @@ type fakeUpgradeEnv struct {
 	deleted     []string
 	tagsCreated []string
 	versions    []map[string]any // jellyfin media sources
+	favorites   []map[string]any // jellyfin items user mallox marked
 	fail        map[string]int   // "METHOD path" -> status it answers with instead
 }
 
@@ -114,7 +117,11 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		case p == "/api/v3/rootfolder":
 			write([]map[string]any{{"path": "/downloads/ravi/movies"}})
 		case p == "/api/v3/tag" && r.Method == "GET":
-			write([]map[string]any{{"id": 1, "label": "1-mallox"}, {"id": 2, "label": "2-alice"}})
+			tags := []map[string]any{{"id": 1, "label": "1-mallox"}, {"id": 2, "label": "2-alice"}}
+			for _, label := range env.tagsCreated {
+				tags = append(tags, map[string]any{"id": 3, "label": label})
+			}
+			write(tags)
 		case p == "/api/v3/tag" && r.Method == "POST":
 			env.tagsCreated = append(env.tagsCreated, body["label"].(string))
 			write(map[string]any{"id": 3, "label": body["label"]})
@@ -123,7 +130,10 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		case p == "/api/v3/release" && r.Method == "POST":
 			env.grabbed = append(env.grabbed, body["guid"].(string))
 		case p == "/Users":
-			write([]map[string]any{{"Id": "kid", "Policy": map[string]any{"IsAdministrator": false}}, {"Id": "admin", "Policy": map[string]any{"IsAdministrator": true}}})
+			write([]map[string]any{{"Id": "kid", "Name": "kid", "Policy": map[string]any{"IsAdministrator": false}},
+				{"Id": "admin", "Name": "mallox", "Policy": map[string]any{"IsAdministrator": true}}})
+		case p == "/Users/admin/Items" && r.URL.Query().Get("Filters") == "IsFavorite":
+			write(map[string]any{"Items": env.favorites})
 		case p == "/Users/admin/Items":
 			write(map[string]any{"Items": []map[string]any{{"Path": "/volume1/Video/Movies/Face Off (1997).mkv",
 				"ProviderIds": map[string]string{"Tmdb": "754"}, "MediaSources": env.versions}}})
@@ -165,6 +175,7 @@ func newUpgradeApp(t *testing.T, url string) (*App, *time.Time) {
 	a.Config.SeerrUpgradeProfile, a.Config.SeerrUpgradeDays = "4K preferred", 14
 	a.Config.SeerrUpgradeStateFile = filepath.Join(t.TempDir(), "seerr-upgrades.json")
 	a.Config.MovieArchiveTag, a.Config.MovieArchiveHostPath = "archive", "/volume1/Video/Movies"
+	a.Config.MovieArchiveDir = "/archive/movies"
 	a.Config.UserFolders = map[string]string{"1-mallox": "/downloads/ravi", "2-alice": "/downloads/alice"}
 	return a, &now
 }
@@ -354,5 +365,207 @@ func TestSeerrUpgradeFailedSearchOrGrab(t *testing.T) {
 				t.Errorf("next run: grabbed %v, want a search: %v", env.grabbed, tc.retry)
 			}
 		})
+	}
+}
+
+// radarrFile is Face/Off as Radarr has it, with a file added at the given time.
+func radarrFile(res int, gb float64, added time.Time, tags ...int) map[string]any {
+	return map[string]any{"id": 1404, "tmdbId": 754, "title": "Face/Off", "year": 1997, "tags": tags, "hasFile": true,
+		"movieFile": map[string]any{"path": fmt.Sprintf("/downloads/alice/movies/Face Off/Face Off %dp.mkv", res), "size": int64(gb * (1 << 30)),
+			"dateAdded": added, "quality": map[string]any{"quality": map[string]any{"resolution": res}}}}
+}
+
+// grabForRadarrMovie runs the upgrade up to the grab for a movie Radarr already has in 1080p.
+func grabForRadarrMovie(t *testing.T, setup func(*fakeUpgradeEnv, *App), tags ...int) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.movies[1404] = radarrFile(1080, 8, now.Add(-90*24*time.Hour), tags...)
+	env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+	if setup != nil {
+		setup(env, a)
+	}
+	a.SeerrUpgrades()
+	if len(env.grabbed) != 1 || len(env.comments) != 1 {
+		t.Fatalf("grabbed %v comments %v", env.grabbed, env.comments)
+	}
+	return env, a, now
+}
+
+func TestSeerrUpgradeMovieStaysInRadarr(t *testing.T) {
+	env, a, now := grabForRadarrMovie(t, nil, 2)
+	if !strings.Contains(env.comments[0], "replaces the current file") {
+		t.Errorf("comment %q", env.comments[0])
+	}
+	a.SeerrUpgrades()
+	if len(env.comments) != 1 || len(env.resolved) != 0 {
+		t.Fatalf("still downloading: comments %v resolved %v", env.comments, env.resolved)
+	}
+
+	// the state survives a restart
+	a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+	env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), 2)
+	*now = now.Add(4 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || len(env.grabbed) != 1 || a.seerrUpgradeLog().items[5].Stage != "done" {
+		t.Fatalf("resolved %v grabbed %v record %+v", env.resolved, env.grabbed, a.seerrUpgradeLog().items[5])
+	}
+	if len(env.comments) != 2 || !strings.Contains(env.comments[1], "Done") || !strings.Contains(env.comments[1], "replaced the old one") {
+		t.Errorf("comments %v", env.comments)
+	}
+	if strings.Contains(strings.Join(env.comments, " "), "archive") {
+		t.Errorf("comments mention the archive: %v", env.comments)
+	}
+	if tags := env.movies[1404]["tags"].([]int); len(tags) != 1 || tags[0] != 2 || len(env.tagsCreated) != 0 || len(env.deleted) != 0 {
+		t.Errorf("tags %v created %v deleted %v", tags, env.tagsCreated, env.deleted)
+	}
+}
+
+func TestSeerrUpgradeMarkedMovieWaitsForArchive(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(*fakeUpgradeEnv, *App)
+		tags  []int
+	}{
+		"archive tag": {func(env *fakeUpgradeEnv, _ *App) { env.tagsCreated = []string{"archive"} }, []int{2, 3}},
+		"favourite": {func(env *fakeUpgradeEnv, a *App) {
+			a.Config.JellyfinArchiveUsers = []string{"mallox"}
+			env.favorites = []map[string]any{{"ProviderIds": map[string]string{"Tmdb": "754"}}}
+		}, []int{2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, a, now := grabForRadarrMovie(t, tc.setup, tc.tags...)
+			if !strings.Contains(env.comments[0], "into the archive") {
+				t.Errorf("comment %q", env.comments[0])
+			}
+			env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), tc.tags...)
+			*now = now.Add(2 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.resolved) != 0 {
+				t.Fatal("resolved before the movie was archived")
+			}
+			delete(env.movies, 1404)
+			a.SeerrUpgrades()
+			if len(env.resolved) != 1 || !strings.Contains(env.comments[len(env.comments)-1], "is in the archive") {
+				t.Errorf("resolved %v comments %v", env.resolved, env.comments)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeUnmarkedMovieLeavesRadarr(t *testing.T) {
+	env, a, _ := grabForRadarrMovie(t, nil, 2)
+	delete(env.movies, 1404) // watched and deleted, or marked and archived since the last run
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || !strings.Contains(env.comments[1], "no longer in Radarr") {
+		t.Errorf("resolved %v comments %v", env.resolved, env.comments)
+	}
+}
+
+func TestSeerrUpgradeNotImported(t *testing.T) {
+	added := time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC) // an hour after the grab
+	for name, file := range map[string]map[string]any{
+		"old file":                 radarrFile(1080, 8, added.Add(-90*24*time.Hour), 2),
+		"old file read again":      radarrFile(1080, 8, added, 2),
+		"another file, not better": radarrFile(720, 12, added, 2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, a, now := grabForRadarrMovie(t, nil, 2)
+			env.movies[1404] = file
+			*now = now.Add(4 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.resolved) != 0 || !strings.Contains(env.comments[1], "didn't finish") {
+				t.Fatalf("resolved %v comments %v", env.resolved, env.comments)
+			}
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 2 {
+				t.Errorf("grabbed %v, want a new search", env.grabbed)
+			}
+		})
+	}
+}
+
+// A file better than the old one but below the grabbed release counts only when the release had its 3 days.
+func TestSeerrUpgradeSmallerStepWaitsForRelease(t *testing.T) {
+	env, a, now := grabForRadarrMovie(t, nil, 2)
+	env.movies[1404] = radarrFile(1080, 9, now.Add(time.Hour), 2)
+	*now = now.Add(2 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 0 {
+		t.Fatal("resolved while the 2160p release is still downloading")
+	}
+	*now = now.Add(4 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || len(env.grabbed) != 1 {
+		t.Errorf("resolved %v grabbed %v comments %v", env.resolved, env.grabbed, env.comments)
+	}
+}
+
+func TestSeerrUpgradeUnknownMarksWait(t *testing.T) {
+	env, a, now := grabForRadarrMovie(t, nil, 2)
+	env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), 2)
+	*now = now.Add(4 * 24 * time.Hour)
+	env.fail = map[string]int{"GET /api/v3/tag": http.StatusServiceUnavailable}
+	a.SeerrUpgrades()
+	if len(env.resolved) != 0 || len(env.comments) != 1 {
+		t.Fatalf("tags unknown: resolved %v comments %v", env.resolved, env.comments)
+	}
+	env.fail = nil
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 {
+		t.Errorf("next run: resolved %v", env.resolved)
+	}
+}
+
+func TestSeerrUpgradeRetriesResolve(t *testing.T) {
+	for name, imported := range map[string]bool{"stays in Radarr": true, "left Radarr": false} {
+		t.Run(name, func(t *testing.T) {
+			env, a, now := grabForRadarrMovie(t, nil, 2)
+			if delete(env.movies, 1404); imported {
+				env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), 2)
+			}
+			env.fail = map[string]int{"POST /api/v1/issue/5/resolved": http.StatusServiceUnavailable}
+			a.SeerrUpgrades()
+			if st := a.seerrUpgradeLog().items[5].Stage; st != "grabbed" {
+				t.Fatalf("stage %q after a failed resolve", st)
+			}
+			env.fail = nil
+			a.SeerrUpgrades()
+			if len(env.resolved) != 1 || len(env.comments) != 2 || a.seerrUpgradeLog().items[5].Stage != "done" {
+				t.Errorf("resolved %v comments %v, want one closing comment", env.resolved, env.comments)
+			}
+		})
+	}
+}
+
+// A state file from before "kept" was recorded: a file newer than the grab finishes it.
+func TestSeerrUpgradeOldStateFile(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	state := `{"5": {"tmdb": 754, "title": "Face/Off (1997)", "stage": "grabbed", "radarr_id": 1404,
+		"started": "2026-10-24T02:00:00Z", "last_search": "2026-10-24T02:00:00Z", "grabbed_at": "2026-10-24T02:00:00Z", "release": "FaceOff.2160p"}}`
+	if err := os.WriteFile(a.Config.SeerrUpgradeStateFile, []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.movies[1404] = radarrFile(1080, 8, now.Add(-90*24*time.Hour), 2)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 0 || len(env.comments) != 0 {
+		t.Fatalf("still the old file: resolved %v comments %v", env.resolved, env.comments)
+	}
+	env.movies[1404] = radarrFile(2160, 24, *now, 2)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || len(env.comments) != 1 {
+		t.Errorf("resolved %v comments %v", env.resolved, env.comments)
+	}
+}
+
+func TestSeerrUpgradeCheckDryRun(t *testing.T) {
+	env, a, _ := grabForRadarrMovie(t, nil, 2)
+	delete(env.movies, 1404)
+	a.Config.DryRun = true
+	a.SeerrUpgrades()
+	if st := a.seerrUpgradeLog().items[5].Stage; len(env.resolved) != 0 || st != "grabbed" {
+		t.Errorf("dry run: resolved %v stage %q", env.resolved, st)
 	}
 }

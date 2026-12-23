@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,10 +27,12 @@ import (
 //     a higher resolution, or the same resolution at SeerrUpgradeMinSizeRatio x the size. Existing versions come from
 //     Jellyfin (archive copies) and from Radarr's own file;
 //   - the archive step (movies.go) copies the download next to the old version (another resolution label) and Jellyfin
-//     merges the versions: nothing in the archive is replaced or deleted (only the owner does that);
-//   - every step is a comment on the issue; it is resolved once the new version is in the archive. Without a better
-//     release the search repeats daily for SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr
-//     (a movie it added is removed again with its exclusion);
+//     merges the versions: nothing in the archive is replaced or deleted (only the owner does that). A movie that was in
+//     Radarr already and isn't marked for the archive stays there instead, and the download replaces its file;
+//   - every step is a comment on the issue; it is resolved once the new version is in the archive, or for a movie that
+//     stays in Radarr once its new file is there. Without a better release the search repeats daily for
+//     SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr (a movie it added is removed again with
+//     its exclusion);
 //   - an issue closed by hand stops the work the same way.
 // Video issues on single episodes: seerr_episodes.go. State of both: SEERR_UPGRADE_STATE_FILE.
 
@@ -91,8 +94,13 @@ func (s *Seerr) ResolveIssue(id int) error {
 
 // mediaVersion is one copy of a film: its vertical resolution class (480/720/1080/2160) and size.
 type mediaVersion struct {
-	Resolution int
-	Size       int64
+	Resolution int   `json:"resolution"`
+	Size       int64 `json:"size"`
+}
+
+// beats: a higher resolution, or the larger one at the same.
+func (v mediaVersion) beats(o mediaVersion) bool {
+	return v.Resolution > o.Resolution || (v.Resolution == o.Resolution && v.Size > o.Size)
 }
 
 func (v mediaVersion) String() string {
@@ -166,7 +174,7 @@ func bestVersion(vs []mediaVersion) (mediaVersion, bool) {
 	}
 	best := vs[0]
 	for _, v := range vs[1:] {
-		if v.Resolution > best.Resolution || (v.Resolution == best.Resolution && v.Size > best.Size) {
+		if v.beats(best) {
 			best = v
 		}
 	}
@@ -206,7 +214,15 @@ type seerrUpgradeRecord struct {
 	Told       bool      `json:"told,omitempty"` // "nothing better yet" was commented
 	Finished   time.Time `json:"finished,omitzero"`
 
+	Kept     *keptMovie       `json:"kept,omitempty"`     // set at the grab for a movie that isn't marked for the archive
 	Reported *reportedEpisode `json:"reported,omitempty"` // episodes only (seerr_episodes.go)
+}
+
+// keptMovie is what the record keeps for a movie that stays in Radarr, to recognise its new file.
+type keptMovie struct {
+	Best       mediaVersion `json:"best"`       // the best version at the grab
+	Resolution int          `json:"resolution"` // the grabbed release's
+	Replaces   bool         `json:"replaces"`   // Radarr had a file
 }
 
 type seerrUpgradeLog struct {
@@ -329,6 +345,11 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	if m.HasFile && m.MovieFile != nil {
 		have = append(have, mediaVersion{Resolution: m.MovieFile.Quality.Quality.Resolution, Size: m.MovieFile.Size})
 	}
+	archived, err := a.willArchive(m)
+	if err != nil {
+		log.Printf("Seerr upgrades: %s: %v (trying again next run)", rec.Title, err)
+		return
+	}
 	last := rec.LastSearch
 	rec.LastSearch = a.now()
 	if a.Config.DryRun {
@@ -360,10 +381,18 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		}
 		return
 	}
-	rec.Stage, rec.GrabbedAt, rec.Release = "grabbed", a.now(), r.Title
+	rec.Stage, rec.GrabbedAt, rec.Release, rec.Kept = "grabbed", a.now(), r.Title, nil
+	next := "It goes into the archive next to the current version; the issue closes when it's there."
+	if !archived {
+		rec.Kept = &keptMovie{Best: best, Resolution: r.Quality.Quality.Resolution, Replaces: m.HasFile}
+		next = "The issue closes when it's in the library."
+		if m.HasFile {
+			next = "It replaces the current file; the issue closes when it's in."
+		}
+	}
 	log.Printf("Seerr upgrades: grabbed %s for %s (better than %s)", r.Title, rec.Title, describeHave(best, haveAny))
-	a.seerrComment(is.ID, fmt.Sprintf("Downloading a better version of %s: %s (%dp, %.1f GB; current: %s). It goes into the archive next to the current version; the issue closes when it's there.",
-		rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30), describeHave(best, haveAny)))
+	a.seerrComment(is.ID, fmt.Sprintf("Downloading a better version of %s: %s (%dp, %.1f GB; current: %s). %s",
+		rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30), describeHave(best, haveAny), next))
 	metrics.Inc("curator_actions_total", "action", "seerr_upgrade_grabbed")
 }
 
@@ -374,26 +403,86 @@ func describeHave(v mediaVersion, ok bool) string {
 	return v.String()
 }
 
-// seerrUpgradeCheck: done once the movie has left Radarr (the archive step removes it after copying).
+// willArchive reports whether the archive step (movies.go) moves the movie out of Radarr once it has a file.
+func (a *App) willArchive(m radarrMovie) (bool, error) {
+	if a.Config.MovieArchiveDir == "" {
+		return false, nil
+	}
+	why, err := a.archiveMark(m)
+	return why != "", err
+}
+
+// hasUpgrade reports whether the movie's file came after the grab and beats every version there was. One below the
+// grabbed release's resolution (Radarr found it on its own, or the release claimed too much) counts only when overdue,
+// because the release may still be downloading. Records without Kept only know the time of the grab.
+func (rec *seerrUpgradeRecord) hasUpgrade(m radarrMovie, overdue bool) bool {
+	if !m.HasFile || m.MovieFile == nil || !m.MovieFile.DateAdded.After(rec.GrabbedAt) {
+		return false
+	}
+	if rec.Kept == nil {
+		return true
+	}
+	v := mediaVersion{Resolution: m.MovieFile.Quality.Quality.Resolution, Size: m.MovieFile.Size}
+	return v.beats(rec.Kept.Best) && (overdue || v.Resolution >= rec.Kept.Resolution)
+}
+
+// seerrResolve closes the issue, then says why. When Seerr fails, the record stays as it is for the next run.
+func (a *App) seerrResolve(is seerrIssue, rec *seerrUpgradeRecord, action, msg string) error {
+	if err := a.Seerr.ResolveIssue(is.ID); err != nil {
+		return err
+	}
+	a.seerrComment(is.ID, msg)
+	rec.Stage, rec.Finished = "done", a.now()
+	metrics.Inc("curator_actions_total", "action", action)
+	return nil
+}
+
+// seerrUpgradeCheck: done once the movie has left Radarr (the archive step removes it after copying), or has its new
+// file and stays there.
 func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) {
+	if a.Config.DryRun {
+		log.Printf("[dry run] Seerr upgrades: would check the download of %s for issue %d", rec.Title, is.ID)
+		return
+	}
+	finish := func(msg string) {
+		if err := a.seerrResolve(is, rec, "seerr_upgrade_done", msg); err != nil {
+			log.Printf("Seerr upgrades: resolving issue %d: %v (trying again next run)", is.ID, err)
+		}
+	}
 	var m radarrMovie
 	err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie/%d", rec.RadarrID), nil, &m)
 	var status *arrStatusError
 	if errors.As(err, &status) && status.Code == http.StatusNotFound {
-		log.Printf("Seerr upgrades: %s is in the archive; resolving issue %d", rec.Title, is.ID)
-		a.seerrComment(is.ID, fmt.Sprintf("Done: the new version of %s (%s) is in the archive next to the old one; Jellyfin shows both as versions of the film. Delete the old file whenever you like.", rec.Title, rec.Release))
-		if err := a.Seerr.ResolveIssue(is.ID); err != nil {
-			log.Printf("Seerr upgrades: resolving issue %d: %v", is.ID, err)
+		log.Printf("Seerr upgrades: %s has left Radarr; resolving issue %d", rec.Title, is.ID)
+		if rec.Kept != nil { // it wasn't marked for the archive at the grab
+			finish(fmt.Sprintf("%s is no longer in Radarr (archived, or deleted after watching), so I stopped here. Report a new Video issue to look for a better version again.", rec.Title))
+			return
 		}
-		rec.Stage, rec.Finished = "done", a.now()
-		metrics.Inc("curator_actions_total", "action", "seerr_upgrade_done")
+		finish(fmt.Sprintf("Done: the new version of %s (%s) is in the archive next to the old one; Jellyfin shows both as versions of the film. Delete the old file whenever you like.", rec.Title, rec.Release))
 		return
 	}
 	if err != nil {
 		log.Printf("Seerr upgrades: %s: %v", rec.Title, err)
 		return
 	}
-	if a.now().Sub(rec.GrabbedAt) > 3*24*time.Hour {
+	overdue := a.now().Sub(rec.GrabbedAt) > 3*24*time.Hour
+	if rec.hasUpgrade(m, overdue) {
+		archived, err := a.willArchive(m)
+		if err != nil {
+			log.Printf("Seerr upgrades: %s: %v (trying again next run)", rec.Title, err)
+			return
+		}
+		if !archived {
+			log.Printf("Seerr upgrades: %s has a new file (%s); resolving issue %d", rec.Title, m.MovieFile.Path, is.ID)
+			replaced := ""
+			if rec.Kept != nil && rec.Kept.Replaces {
+				replaced = "; it replaced the old one"
+			}
+			finish(fmt.Sprintf("Done: %s has a better file (%s)%s.", rec.Title, filepath.Base(m.MovieFile.Path), replaced))
+			return
+		}
+	}
+	if overdue {
 		log.Printf("Seerr upgrades: %s: download of %s not archived after 3 days; searching again", rec.Title, rec.Release)
 		a.seerrComment(is.ID, fmt.Sprintf("The download of %s didn't finish within 3 days; looking for another release.", rec.Release))
 		rec.Stage, rec.LastSearch, rec.Release = "searching", time.Time{}, ""
