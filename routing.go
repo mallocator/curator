@@ -12,7 +12,7 @@ import (
 // Per-user download folders. Seerr tags every request with the requester ("2-alice"; older versions "2 - alice").
 // USER_FOLDERS maps users to a base folder ("2-alice=/downloads/alice"; the key may also be just the name);
 // shows go to <base>/<TV_SUBDIR>, movies to <base>/<MOVIE_SUBDIR>.
-//   - An item with a mapped user tag outside that user's folder is moved there.
+//   - An item with a mapped user tag outside that user's folder is moved there, unless it is in the archive (guard.go).
 //   - An item without a user tag inside a user's folder (added or imported directly in Sonarr/Radarr) gets that
 //     user's tag, so every item ends up tagged by owner. The tag label is the USER_FOLDERS key.
 // Everything else is left alone.
@@ -99,6 +99,9 @@ func (a *App) routeArr(c *Arr, kind, subdir string) error {
 		title, _ := it["title"].(string)
 		if path == "" || strings.HasPrefix(filepath.Clean(path), root+"/") {
 			continue // already there
+		}
+		if _, ok := a.inArchive(path); ok {
+			continue
 		}
 		dst := filepath.Join(root, filepath.Base(path))
 		if a.Config.DryRun {

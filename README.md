@@ -67,12 +67,13 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      delete itself does count.
 4. **Per-user folders**: Seerr tags each request with the requester (`2-alice`). With `USER_FOLDERS`
    (`2-alice=/downloads/alice,1-mallox=/downloads/ravi`; keys are Seerr's tag labels `<user id>-<name>`):
-   - shows and movies carrying a user tag are moved through Sonarr/Radarr (`moveFiles=true`) into `<folder>/tv` or
-     `<folder>/movies`;
+   - shows and movies carrying a mapped user's tag are moved through Sonarr/Radarr (`moveFiles=true`) into that user's
+     `<folder>/tv` or `<folder>/movies`, from a default folder such as `/downloads/tv` or another user's folder;
+   - those in the archive folders or `PROTECTED_DIRS` are never moved, whatever their tag;
    - shows and movies without a user tag that sit in a user's folder (added or imported directly) get that user's
      tag, so everything ends up tagged by owner.
    Runs on Sonarr/Radarr "Connect" webhooks (`POST /sonarr`, `/radarr`, e.g. On Series/Movie Add) and every
-   `CHECK_INTERVAL`. Items outside the user folders are never touched.
+   `CHECK_INTERVAL`. Items without a mapped user's tag outside the user folders are never touched.
 5. **Simkl sync** (every `SIMKL_INTERVAL`): keeps Seerr and Radarr in line with the owner's Simkl lists.
    - Seerr blocklist (hidden from discovery and cannot be requested): dropped movies and dropped shows/anime. Shows being
      watched, on hold or completed stay requestable (their next seasons too), and completed movies remain requestable;
@@ -183,8 +184,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside
-`ARCHIVE_DIR`, `ANIME_ARCHIVE_DIR`, `MOVIE_ARCHIVE_DIR` and `PROTECTED_DIRS`. Archiving only copies into the archive. Anything else is
-refused and logged.
+`ARCHIVE_DIR`, `ANIME_ARCHIVE_DIR`, `MOVIE_ARCHIVE_DIR` and `PROTECTED_DIRS`. Anything else is refused and logged.
+Archiving only copies into the archive, and per-user routing never moves anything out of it.
 
 ## Configuration
 
@@ -255,7 +256,7 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `ARCHIVE_IMPORT_SOCKET` | | Unix socket of a separate archive importer; when set, archive copies go through it (see below) instead of being written by this process |
 | `ARCHIVE_SOURCE_DIR` | `/downloads` | Importer only: copies are accepted only from below this path |
 | `DELETE_ROOTS` | `/downloads` | Deletions only below these |
-| `PROTECTED_DIRS` | | Never deleted in, besides the archive dirs |
+| `PROTECTED_DIRS` | | More folders treated like the archive dirs: nothing is deleted in them or moved out |
 | `DEBUG` | `false` | Verbose logging |
 
 Paths must be the same inside curator, Sonarr and qBittorrent (mount the downloads share at `/downloads`

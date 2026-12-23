@@ -8,14 +8,22 @@ import (
 )
 
 // The archive (Video/Series, Video/Anime, Video/Movies) belongs to the owner: nothing automatic deletes or moves files
-// there. Every deletion curator makes, directly or through Sonarr/Radarr/qBittorrent, first passes deletable: the
-// path must be below one of DELETE_ROOTS (the downloads share) and outside the archive directories and PROTECTED_DIRS.
+// there. inArchive names the archive directory or PROTECTED_DIRS entry that contains path; routing skips those items.
+func (a *App) inArchive(path string) (dir string, ok bool) {
+	for _, d := range append([]string{a.Config.ArchiveDir, a.Config.AnimeArchiveDir, a.Config.MovieArchiveDir}, a.Config.ProtectedDirs...) {
+		if d != "" && within(filepath.Clean(path), d) {
+			return d, true
+		}
+	}
+	return "", false
+}
+
+// Every deletion curator makes, directly or through Sonarr/Radarr/qBittorrent, first passes deletable: the path must
+// be below one of DELETE_ROOTS (the downloads share) and outside the archive (inArchive).
 func (a *App) deletable(path string) error {
 	p := filepath.Clean(path)
-	for _, d := range append([]string{a.Config.ArchiveDir, a.Config.AnimeArchiveDir, a.Config.MovieArchiveDir}, a.Config.ProtectedDirs...) {
-		if d != "" && within(p, d) {
-			return fmt.Errorf("%s is in the archive (%s), which only the owner changes", p, d)
-		}
+	if d, ok := a.inArchive(p); ok {
+		return fmt.Errorf("%s is in the archive (%s), which only the owner changes", p, d)
 	}
 	if len(a.Config.DeleteRoots) == 0 {
 		return nil

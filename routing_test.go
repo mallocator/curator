@@ -106,6 +106,35 @@ func TestRouteMoviesUseMovieSubdir(t *testing.T) {
 	}
 }
 
+// Tagged items in the archive or a protected folder stay where they are; one in a default downloads folder is moved.
+func TestRouteLeavesArchiveAlone(t *testing.T) {
+	for _, tc := range []struct{ kind, subdir string }{{"series", "tv"}, {"movie", "movies"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			a := routeApp(t)
+			a.Config.ArchiveDir, a.Config.AnimeArchiveDir, a.Config.MovieArchiveDir = "/video/Series", "/video/Anime", "/video/Movies"
+			a.Config.ProtectedDirs = []string{"/video/Family", "/downloads/keep"}
+			f, srv := newFakeArr(t, tc.kind, []map[string]any{
+				{"id": 1, "title": "A", "path": "/video/Series/A", "tags": []int{2}},
+				{"id": 2, "title": "B", "path": "/video/Anime/B", "tags": []int{2}},
+				{"id": 3, "title": "C", "path": "/video/Movies/C", "tags": []int{2}},
+				{"id": 4, "title": "D", "path": "/video/Family/D", "tags": []int{2}},
+				{"id": 5, "title": "E", "path": "/downloads/keep/E", "tags": []int{2}},
+				{"id": 6, "title": "F", "path": "/downloads/" + tc.subdir + "/F", "tags": []int{2}},
+			})
+			if tc.kind == "series" {
+				a.Sonarr = NewSonarr(srv.URL, "k")
+			} else {
+				a.Radarr = NewArr(srv.URL, "k")
+			}
+			a.Route()
+			moved := f.puts["/api/v3/"+tc.kind+"/6?moveFiles=true"]
+			if len(f.puts) != 1 || moved["path"] != "/downloads/alice/"+tc.subdir+"/F" {
+				t.Fatalf("only F should move, puts %v", f.puts)
+			}
+		})
+	}
+}
+
 func TestRouteDryRunAndDisabled(t *testing.T) {
 	a := routeApp(t)
 	a.Config.DryRun = true
