@@ -322,18 +322,25 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		return
 	}
 	if a.Config.SeerrUpgradeDays > 0 && a.now().Sub(rec.Started) > time.Duration(a.Config.SeerrUpgradeDays)*24*time.Hour {
-		a.seerrComment(is.ID, fmt.Sprintf("No better version of %s turned up in %d days, so I stopped looking. Report a new Video issue to try again.", rec.Title, a.Config.SeerrUpgradeDays))
+		title := rec.Title
+		if title == "" { // Radarr never got as far as naming it
+			title = "this movie"
+		}
+		a.seerrComment(is.ID, fmt.Sprintf("No better version of %s turned up in %d days, so I stopped looking. Report a new Video issue to try again.", title, a.Config.SeerrUpgradeDays))
 		a.seerrUpgradeRestore(rec)
 		rec.Stage, rec.Finished = "gave_up", a.now()
 		metrics.Inc("curator_actions_total", "action", "seerr_upgrade_gave_up")
 		return
 	}
 	m, added, err := a.radarrMovieFor(is)
+	if m.Title != "" {
+		rec.Title = fmt.Sprintf("%s (%d)", m.Title, m.Year)
+	}
 	if err != nil {
 		log.Printf("Seerr upgrades: issue %d (tmdb %d): %v", is.ID, is.Media.TmdbID, err)
 		return
 	}
-	rec.Title, rec.RadarrID, rec.Added = fmt.Sprintf("%s (%d)", m.Title, m.Year), m.ID, rec.Added || added
+	rec.RadarrID, rec.Added = m.ID, rec.Added || added
 	var have []mediaVersion
 	if a.Jellyfin != nil {
 		// without the versions any release would look better; LastSearch stays, so the next run tries again
@@ -490,8 +497,9 @@ func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) {
 }
 
 // radarrMovieFor returns the Radarr movie for the issue's film, adding it (unmonitored, upgrade profile, archive and
-// reporter tags) when it isn't there. added reports that curator added it.
-func (a *App) radarrMovieFor(is seerrIssue) (radarrMovie, bool, error) {
+// reporter tags) when it isn't there. added reports that curator added it. On an error the movie has at most its title
+// and year, for the comments.
+func (a *App) radarrMovieFor(is seerrIssue) (m radarrMovie, added bool, err error) {
 	var found []radarrMovie
 	if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie?tmdbId=%d", is.Media.TmdbID), nil, &found); err != nil {
 		return radarrMovie{}, false, err
@@ -499,44 +507,55 @@ func (a *App) radarrMovieFor(is seerrIssue) (radarrMovie, bool, error) {
 	if len(found) > 0 {
 		return found[0], false, nil
 	}
+	var lookup map[string]any
+	if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie/lookup/tmdb?tmdbId=%d", is.Media.TmdbID), nil, &lookup); err != nil {
+		return radarrMovie{}, false, err
+	}
+	film := radarrMovie{TmdbID: is.Media.TmdbID}
+	film.Title, _ = lookup["title"].(string)
+	if year, ok := lookup["year"].(float64); ok {
+		film.Year = int(year)
+	}
+	profile, root, tags, err := a.seerrUpgradeTargets(is)
+	if err != nil || a.Config.DryRun {
+		return film, false, err
+	}
+	lookup["qualityProfileId"], lookup["rootFolderPath"], lookup["tags"] = profile, root, tags
+	lookup["monitored"], lookup["minimumAvailability"] = false, "released"
+	lookup["addOptions"] = map[string]any{"searchForMovie": false, "monitor": "none"}
+	if err := a.Radarr.do("POST", "/api/v3/movie", lookup, &m); err != nil {
+		return film, false, err
+	}
+	log.Printf("Seerr upgrades: added %s (%d) to Radarr for issue %d (unmonitored, tagged %v)", m.Title, m.Year, is.ID, tags)
+	// Only after the add, so a failed one leaves the exclusion alone: Radarr checks exclusions for import lists and
+	// collections, not here. One that can't be lifted does no harm while the movie is in Radarr.
+	if err := a.liftExclusion(is.Media.TmdbID); err != nil {
+		log.Printf("Seerr upgrades: %s: lifting the import exclusion: %v", m.Title, err)
+	}
+	return m, true, nil
+}
+
+// liftExclusion deletes a film's import exclusion in Radarr, if it has one.
+func (a *App) liftExclusion(tmdbID int) error {
 	var excl []struct {
 		ID     int `json:"id"`
 		TmdbID int `json:"tmdbId"`
 	}
 	if err := a.Radarr.do("GET", "/api/v3/exclusions", nil, &excl); err != nil {
-		return radarrMovie{}, false, err
+		return err
 	}
 	for _, e := range excl {
-		if e.TmdbID == is.Media.TmdbID {
+		if e.TmdbID == tmdbID {
 			if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/exclusions/%d", e.ID), nil, nil); err != nil {
-				return radarrMovie{}, false, err
+				return err
 			}
 		}
 	}
-	var lookup map[string]any
-	if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/movie/lookup/tmdb?tmdbId=%d", is.Media.TmdbID), nil, &lookup); err != nil {
-		return radarrMovie{}, false, err
-	}
-	profile, root, tags, err := a.seerrUpgradeTargets(is)
-	if err != nil {
-		return radarrMovie{}, false, err
-	}
-	lookup["qualityProfileId"], lookup["rootFolderPath"], lookup["tags"] = profile, root, tags
-	lookup["monitored"], lookup["minimumAvailability"] = false, "released"
-	lookup["addOptions"] = map[string]any{"searchForMovie": false, "monitor": "none"}
-	var m radarrMovie
-	if a.Config.DryRun {
-		return radarrMovie{TmdbID: is.Media.TmdbID, Title: fmt.Sprint(lookup["title"])}, false, nil
-	}
-	if err := a.Radarr.do("POST", "/api/v3/movie", lookup, &m); err != nil {
-		return radarrMovie{}, false, err
-	}
-	log.Printf("Seerr upgrades: added %s (%d) to Radarr for issue %d (unmonitored, tagged %v)", m.Title, m.Year, is.ID, tags)
-	return m, true, nil
+	return nil
 }
 
-// seerrUpgradeTargets: quality profile id, root folder and tags (archive tag, created if missing, and the reporter's
-// USER_FOLDERS tag) for a movie added for an upgrade.
+// seerrUpgradeTargets: quality profile id, root folder and tags (archive tag and the reporter's USER_FOLDERS tag, created
+// if missing; a dry run leaves missing ones out) for a movie added for an upgrade.
 func (a *App) seerrUpgradeTargets(is seerrIssue) (int, string, []int, error) {
 	var profiles []struct {
 		ID   int    `json:"id"`
@@ -584,6 +603,10 @@ func (a *App) seerrUpgradeTargets(is seerrIssue) (int, string, []int, error) {
 			if strings.EqualFold(l, label) {
 				id = tid
 			}
+		}
+		if id < 0 && a.Config.DryRun {
+			log.Printf("[dry run] Seerr upgrades: would create the tag %s in Radarr", label)
+			continue
 		}
 		if id < 0 {
 			var t SonarrTag

@@ -62,6 +62,7 @@ type fakeUpgradeEnv struct {
 	versions    []map[string]any // jellyfin media sources
 	favorites   []map[string]any // jellyfin items user mallox marked
 	fail        map[string]int   // "METHOD path" -> status it answers with instead
+	writes      []string         // requests to Radarr other than GET, also the failed ones
 }
 
 func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
@@ -73,6 +74,9 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Method != http.MethodGet && strings.HasPrefix(p, "/api/v3/") {
+			env.writes = append(env.writes, r.Method+" "+p)
+		}
 		if code := env.fail[r.Method+" "+p]; code != 0 {
 			http.Error(w, "down", code)
 			return
@@ -107,7 +111,11 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 			}
 		case strings.HasPrefix(p, "/api/v3/movie/") && r.Method == "DELETE":
 			env.deleted = append(env.deleted, p+"?"+r.URL.RawQuery)
-			delete(env.movies, atoi(strings.TrimPrefix(p, "/api/v3/movie/")))
+			id := atoi(strings.TrimPrefix(p, "/api/v3/movie/"))
+			if m := env.movies[id]; m != nil && r.URL.Query().Get("addImportExclusion") == "true" {
+				env.exclusions = append(env.exclusions, map[string]any{"id": 17, "tmdbId": m["tmdbId"]})
+			}
+			delete(env.movies, id)
 		case p == "/api/v3/exclusions":
 			write(env.exclusions)
 		case strings.HasPrefix(p, "/api/v3/exclusions/") && r.Method == "DELETE":
@@ -263,6 +271,105 @@ func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 	}
 	if st := a.seerrUpgradeLog().items[9].Stage; st != "closed" {
 		t.Errorf("stage %q", st)
+	}
+}
+
+// The import exclusion of an archived film stays until Radarr has the movie, whichever step before that fails.
+func TestSeerrUpgradeKeepsExclusionWhenAddingFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fail  string // request Radarr answers with an error
+		title string // what the last comment calls the movie
+	}{
+		{"missing profile", "", "Face/Off (1997)"},
+		{"lookup", "GET /api/v3/movie/lookup/tmdb", "this movie"},
+		{"profiles", "GET /api/v3/qualityprofile", "Face/Off (1997)"},
+		{"root folders", "GET /api/v3/rootfolder", "Face/Off (1997)"},
+		{"tags", "GET /api/v3/tag", "Face/Off (1997)"},
+		{"creating a tag", "POST /api/v3/tag", "Face/Off (1997)"},
+		{"add", "POST /api/v3/movie", "Face/Off (1997)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+			if tc.fail == "" {
+				a.Config.SeerrUpgradeProfile = "not in Radarr"
+			} else {
+				env.fail = map[string]int{tc.fail: http.StatusInternalServerError}
+			}
+
+			a.SeerrUpgrades()
+			if len(env.exclusions) != 1 || len(env.movies) != 0 {
+				t.Fatalf("exclusions %v movies %v, want the exclusion kept", env.exclusions, env.movies)
+			}
+
+			*now = now.Add(15 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.exclusions) != 1 {
+				t.Errorf("after giving up: exclusions %v", env.exclusions)
+			}
+			if len(env.comments) != 1 || !strings.HasPrefix(env.comments[0], "No better version of "+tc.title+" turned up in 14 days") {
+				t.Errorf("comments %q, want one that names %s", env.comments, tc.title)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeExclusionLiftedAndRestored(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+
+	a.SeerrUpgrades()
+	if len(env.exclusions) != 0 || env.movies[99] == nil {
+		t.Fatalf("added: exclusions %v movies %v", env.exclusions, env.movies)
+	}
+	*now = now.Add(15 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.exclusions) != 1 || len(env.movies) != 0 {
+		t.Errorf("gave up: exclusions %v movies %v", env.exclusions, env.movies)
+	}
+}
+
+// When only lifting the exclusion fails, the movie still counts as added by curator: the search goes on and giving up
+// removes it.
+func TestSeerrUpgradeLiftingExclusionFails(t *testing.T) {
+	for _, fail := range []string{"GET /api/v3/exclusions", "DELETE /api/v3/exclusions/16"} {
+		t.Run(fail, func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, _ := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+			env.fail = map[string]int{fail: http.StatusInternalServerError}
+
+			a.SeerrUpgrades()
+			if rec := a.seerrUpgradeLog().items[5]; !rec.Added || rec.RadarrID != 99 || len(env.grabbed) != 1 {
+				t.Errorf("record %+v grabbed %v", rec, env.grabbed)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeDryRunLeavesRadarrAlone(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	a.Config.DryRun = true
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
+	env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+
+	a.SeerrUpgrades()
+	if title := a.seerrUpgradeLog().items[5].Title; title != "Face/Off (1997)" {
+		t.Errorf("title %q", title)
+	}
+	*now = now.Add(15 * 24 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.writes) != 0 || len(env.comments) != 0 {
+		t.Errorf("dry run sent %v, commented %v", env.writes, env.comments)
 	}
 }
 
