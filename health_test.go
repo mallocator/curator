@@ -101,6 +101,7 @@ func TestCheckDownloadsRejectsFakesAndStalled(t *testing.T) {
 	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
 	a.Sonarr = NewSonarr(ssrv.URL, "k")
 	a.Radarr = NewArr(rsrv.URL, "k")
+	watchDownloads(a, 14*time.Hour)
 	a.CheckDownloads()
 	sort.Strings(fs.rejected)
 	if strings.Join(fs.rejected, ",") != "1,2,6" || strings.Join(fr.rejected, ",") != "9" {
@@ -142,6 +143,7 @@ func TestCheckDownloadsRejectsStopped(t *testing.T) {
 	a.Config.SweepMaxRemove = 5
 	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
 	a.Sonarr = NewSonarr(ssrv.URL, "k")
+	watchDownloads(a, 30*time.Hour)
 	a.CheckDownloads()
 	sort.Strings(fs.rejected)
 	if strings.Join(fs.rejected, ",") != "1,2" {
@@ -399,6 +401,7 @@ func TestCheckDownloadsMetricLabels(t *testing.T) {
 	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
 	a.Sonarr = NewSonarr(ssrv.URL, "k")
 	labels := [][2]string{{"download_rejected", "unusable"}, {"download_rejected", "stalled"}, {"download_rescanned", "moved"}}
+	watchDownloads(a, 14*time.Hour)
 	var before []float64
 	for _, l := range labels {
 		before = append(before, actionCount(l[0], l[1]))

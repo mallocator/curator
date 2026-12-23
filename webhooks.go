@@ -35,6 +35,9 @@ type App struct {
 	groups       *groupStats // measured MB/min per release group (imports.go)
 	groupsOnce   sync.Once
 
+	stalls     *stallClock // how long each torrent has gone without data (stalls.go)
+	stallsOnce sync.Once
+
 	seerrUpgrades     *seerrUpgradeLog // better versions through Seerr issues (seerr_upgrades.go)
 	seerrUpgradesOnce sync.Once
 

@@ -121,6 +121,16 @@ func (q *Qbittorrent) Torrents() ([]Torrent, error) {
 	return t, q.get("/api/v2/torrents/info", &t)
 }
 
+// Connected reports whether qBittorrent listens on a network ("connected" or "firewalled"). It stops when its network
+// interface or VPN goes away, but not when only the line behind the router is down.
+func (q *Qbittorrent) Connected() (bool, error) {
+	var info struct {
+		Status string `json:"connection_status"`
+	}
+	err := q.get("/api/v2/transfer/info", &info)
+	return err == nil && info.Status != "disconnected", err
+}
+
 func (q *Qbittorrent) Files(hash string) ([]TorrentFile, error) {
 	var f []TorrentFile
 	return f, q.get("/api/v2/torrents/files?hash="+url.QueryEscape(hash), &f)

@@ -121,8 +121,14 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 8. **Download health** (with the sweep): Sonarr/Radarr downloads that will never import are removed from qBittorrent
    through the app's queue, blocklisted, and searched again: fakes (an executable or archive instead of a video,
    nothing importable), torrents without any data for `STALL_TIMEOUT`, and torrents stopped before they finished
-   (`stoppedDL`, `pausedDL`) without data for `STOPPED_TIMEOUT`. A torrent tagged `keep` in qBittorrent is never
+   (`stoppedDL`, `pausedDL`) for `STOPPED_TIMEOUT`. A torrent tagged `keep` in qBittorrent is never
    rejected as stalled or stopped. At most `SWEEP_MAX_REMOVE` per run.
+   Only time curator saw counts towards the two timeouts: the time between two checks in a row that both found the
+   torrent downloading (for `STALL_TIMEOUT`) or both found it stopped (for `STOPPED_TIMEOUT`). Time in qBittorrent's
+   queue, time while curator was off, and time while qBittorrent didn't answer or was `disconnected` (no network
+   interface or VPN) doesn't count, but doesn't clear the count either. New data starts it again, and so does stopping
+   or resuming the torrent. An internet outage that leaves qBittorrent's network interface up does count: qBittorrent
+   doesn't report it.
    A download the app can't check for being a sample ("Unable to determine if file is a sample") stays in its queue:
    the file may be fine. So does one with a sample next to a video that wasn't imported for another reason (a full
    disk, say), and a season pack of which some episodes were imported: samples get a download rejected only when the
@@ -244,8 +250,9 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `SWEEP_ROOT` | `/downloads` | Only torrents saved below this path; must match qBittorrent's container path |
 | `SWEEP_SKIP_CATEGORIES` | `sonarr,radarr` | Categories whose torrents their apps remove |
 | `SWEEP_MAX_REMOVE` | `5` | Safety limit, see above; also the download health limit per run |
-| `STALL_TIMEOUT` | `12h` | Sonarr/Radarr torrents without data this long are rejected; `0` disables |
+| `STALL_TIMEOUT` | `12h` | Sonarr/Radarr torrents that could download but got no data this long are rejected; `0` disables |
 | `STOPPED_TIMEOUT` | `24h` | The same for Sonarr/Radarr torrents stopped before they finished; `0` disables |
+| `STALL_STATE_FILE` | `/data/stalls.json` | How long each unfinished torrent has gone without data |
 | `UPGRADE_INTERVAL` | `10m` | Upgrade search and import checks; `0` disables |
 | `UPGRADE_WINDOW` | `336h` | New episodes/movies are looked after for 14 days |
 | `UPGRADE_LATE_INTERVAL` | `168h` | After that, unwatched files below the profile's cutoff are searched this often; `0` disables |

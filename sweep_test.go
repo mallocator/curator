@@ -13,15 +13,16 @@ import (
 )
 
 type fakeQbt struct {
-	mu       sync.Mutex
-	torrents []Torrent
-	files    map[string][]TorrentFile
-	removed  []string
-	logins   int
+	connection string // connection_status; empty: the request fails
+	mu         sync.Mutex
+	torrents   []Torrent
+	files      map[string][]TorrentFile
+	removed    []string
+	logins     int
 }
 
 func newFakeQbt(t *testing.T, torrents []Torrent, files map[string][]TorrentFile) (*fakeQbt, *httptest.Server) {
-	f := &fakeQbt{torrents: torrents, files: files}
+	f := &fakeQbt{torrents: torrents, files: files, connection: "connected"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -35,6 +36,12 @@ func newFakeQbt(t *testing.T, torrents []Torrent, files map[string][]TorrentFile
 			w.WriteHeader(http.StatusNoContent) // qBittorrent 5
 		case "/api/v2/torrents/info":
 			json.NewEncoder(w).Encode(f.torrents)
+		case "/api/v2/transfer/info":
+			if f.connection == "" {
+				http.Error(w, "no status", http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"connection_status": f.connection})
 		case "/api/v2/torrents/files":
 			json.NewEncoder(w).Encode(f.files[r.URL.Query().Get("hash")])
 		case "/api/v2/torrents/delete":

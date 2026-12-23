@@ -90,6 +90,7 @@ type Config struct {
 	SweepMaxRemove int           // refuse a sweep removing more than this many torrents and over half of them (missing mount)
 	StallTimeout   time.Duration // Sonarr/Radarr torrents without data for this long are rejected; 0 disables
 	StoppedTimeout time.Duration // the same for ones stopped before they finished; 0 disables
+	StallStateFile string        // how long each torrent has gone without data (stalls.go)
 	StatsInterval  time.Duration // refresh of the /metrics gauges (metrics.go); 0 disables
 
 	WatchedPoll     time.Duration // poll the servers' watched marks (watched_poll.go); 0 disables
@@ -305,6 +306,7 @@ func loadConfig() (Config, error) {
 		SweepMaxRemove: env.getInt("SWEEP_MAX_REMOVE", 5),
 		StallTimeout:   env.getDuration("STALL_TIMEOUT", 12*time.Hour),
 		StoppedTimeout: env.getDuration("STOPPED_TIMEOUT", 24*time.Hour),
+		StallStateFile: getEnv("STALL_STATE_FILE", "/data/stalls.json"),
 		StatsInterval:  env.getDuration("STATS_INTERVAL", 2*time.Minute),
 
 		WatchedPoll:     env.getDuration("WATCHED_POLL_INTERVAL", 10*time.Minute),

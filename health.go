@@ -15,8 +15,8 @@ import (
 // Download health: Sonarr and Radarr leave broken downloads in their queue forever. Every sweep, curator
 // removes them from qBittorrent through the app's queue, blocklists the release and lets the app search again:
 //   - fakes and unusable downloads: an executable or an archive instead of a video, or nothing importable;
-//   - stalled downloads: no data (or no metadata) for STALL_TIMEOUT;
-//   - stopped downloads: stopped before they finished and no data for STOPPED_TIMEOUT. Nothing restarts them (The
+//   - stalled downloads: no data (or no metadata) for STALL_TIMEOUT while they could download (stalls.go);
+//   - stopped downloads: stopped before they finished for STOPPED_TIMEOUT. Nothing restarts them (The
 //     Altruists S01E05, 2026-11-23: stopped at 11.8 % with no seeds for 76 hours until the owner noticed).
 // A torrent tagged `keep` in qBittorrent is never rejected as stalled or stopped.
 // A download whose video is already gone from the downloads share was moved by an import that failed halfway (the
@@ -157,16 +157,6 @@ func stallTimeout(t Torrent, c Config) time.Duration {
 	return 0
 }
 
-// stalled reports an incomplete torrent that hasn't received anything for longer than timeout. Progress, not
-// amount_left, decides "incomplete": without metadata the size (and so amount_left) is still 0.
-func stalled(t Torrent, now time.Time, timeout time.Duration) bool {
-	if timeout <= 0 || t.Progress >= 1 {
-		return false
-	}
-	last := max(t.AddedOn, t.LastActivity)
-	return last > 0 && now.Sub(time.Unix(last, 0)) > timeout
-}
-
 func (a *Arr) Queue() ([]queueItem, error) {
 	var page struct {
 		Records []queueItem `json:"records"`
@@ -220,9 +210,10 @@ type downloadAction struct {
 	reason string
 }
 
-// decideDownload applies the download health rules to one queue item and its torrent (known: qBittorrent has it).
+// decideDownload applies the download health rules to one queue item and its torrent (known: qBittorrent has it; idle:
+// how long it has gone without data, see stalls.go).
 // It changes nothing; for a download that can't import it looks at the output path to tell a moved one from a fake.
-func decideDownload(q queueItem, t Torrent, known bool, now time.Time, c Config) downloadAction {
+func decideDownload(q queueItem, t Torrent, known bool, idle time.Duration, c Config) downloadAction {
 	if (q.Protocol != "" && q.Protocol != "torrent") || !known {
 		return downloadAction{} // rejecting deletes the torrent's data: only for torrents whose location we can check
 	}
@@ -236,7 +227,7 @@ func decideDownload(q queueItem, t Torrent, known bool, now time.Time, c Config)
 	if reason := q.onlySamples(); reason != "" {
 		return downloadAction{downloadRejectSamples, reason}
 	}
-	if timeout := stallTimeout(t, c); stalled(t, now, timeout) {
+	if timeout := stallTimeout(t, c); timeout > 0 && idle > timeout {
 		return downloadAction{downloadRejectStalled, fmt.Sprintf("stalled (%s) for over %s", t.State, timeout)}
 	}
 	return downloadAction{}
@@ -248,11 +239,13 @@ func (a *App) CheckDownloads() {
 		return
 	}
 	if err := a.Qbt.Login(); err != nil {
+		a.stallClock().pause()
 		log.Printf("Downloads: %v", err)
 		return
 	}
 	torrents, err := a.Qbt.Torrents()
 	if err != nil {
+		a.stallClock().pause()
 		log.Printf("Downloads: %v", err)
 		return
 	}
@@ -260,6 +253,7 @@ func (a *App) CheckDownloads() {
 	for _, t := range torrents {
 		byHash[strings.ToLower(t.Hash)] = t
 	}
+	idle := a.idleTimes(torrents)
 	type namedArr struct {
 		name string
 		arr  *Arr
@@ -279,8 +273,9 @@ func (a *App) CheckDownloads() {
 			continue
 		}
 		for _, q := range items {
-			t, known := byHash[strings.ToLower(q.DownloadID)]
-			act := decideDownload(q, t, known, a.now(), a.Config)
+			hash := strings.ToLower(q.DownloadID)
+			t, known := byHash[hash]
+			act := decideDownload(q, t, known, idle[hash], a.Config)
 			if act.kind == downloadSkip {
 				continue
 			}
