@@ -285,16 +285,42 @@ func videoFiles(video string) ([]string, error) {
 	return files, nil
 }
 
+// archivePick is a movie ArchiveMovies looks at: one to archive and why, or a favourite that can't be told apart.
+type archivePick struct {
+	movie   radarrMovie
+	why     string
+	unclear error
+}
+
 // ArchiveMovies moves the Radarr movies tagged for the archive. Runs every CHECK_INTERVAL.
 func (a *App) ArchiveMovies() {
 	if a.Radarr == nil || a.Config.MovieArchiveDir == "" {
 		return
 	}
 	a.mergePendingVersions()
-	tags, err := a.Radarr.TagMap()
+	picks, err := a.archivePicks()
 	if err != nil {
 		log.Printf("Archive: %v", err)
 		return
+	}
+	playing := sync.OnceValues(a.playingFiles) // asked once per run, when there is a movie to archive
+	for _, p := range picks {
+		if p.unclear != nil {
+			log.Printf("Archive: %s (%d): %v", p.movie.Title, p.movie.Year, p.unclear)
+			continue
+		}
+		if err := a.archiveMovie(p.movie, p.why, playing); err != nil {
+			log.Printf("Archive: can't tell what is playing, trying again later: %v", err)
+			return
+		}
+	}
+}
+
+// archivePicks returns the movies tagged for the archive or marked as favourites in Jellyfin, in Radarr's order.
+func (a *App) archivePicks() ([]archivePick, error) {
+	tags, err := a.Radarr.TagMap()
+	if err != nil {
+		return nil, err
 	}
 	tagID := -1
 	for id, label := range tags {
@@ -309,87 +335,87 @@ func (a *App) ArchiveMovies() {
 		}
 	}
 	if tagID < 0 && len(favorites.tmdb) == 0 && len(favorites.unidentified) == 0 {
-		return
+		return nil, nil
 	}
 	var movies []radarrMovie
 	if err := a.Radarr.do("GET", "/api/v3/movie", nil, &movies); err != nil {
-		log.Printf("Archive: %v", err)
-		return
+		return nil, err
 	}
 	marked, unclear := favorites.inRadarr(movies)
-	var playing map[string]bool // asked once per run, when there is a movie to archive
+	var picks []archivePick
 	for _, m := range movies {
-		why := "tagged " + a.Config.MovieArchiveTag
-		switch {
-		case slices.Contains(m.Tags, tagID):
-		case marked[m.ID]:
-			why = "favourite in Jellyfin"
-		default:
-			if f, ok := unclear[m.ID]; ok {
-				log.Printf("Archive: %s (%d): %v", m.Title, m.Year, unclearFavorite(f))
-			}
-			continue
+		if slices.Contains(m.Tags, tagID) {
+			picks = append(picks, archivePick{movie: m, why: "tagged " + a.Config.MovieArchiveTag})
+		} else if marked[m.ID] {
+			picks = append(picks, archivePick{movie: m, why: "favourite in Jellyfin"})
+		} else if f, ok := unclear[m.ID]; ok {
+			picks = append(picks, archivePick{movie: m, unclear: unclearFavorite(f)})
 		}
-		name := fmt.Sprintf("%s (%d)", m.Title, m.Year)
-		if !m.HasFile || m.MovieFile == nil {
-			a.debugf("Archive: %s has no file yet", name)
-			continue
-		}
-		if err := a.deletable(m.MovieFile.Path); err != nil {
-			log.Printf("Archive: refusing %s: %v", name, err)
-			continue
-		}
-		if playing == nil {
-			if playing, err = a.playingFiles(); err != nil {
-				log.Printf("Archive: can't tell what is playing, trying again later: %v", err)
-				return
-			}
-		}
-		file := strings.ToLower(filepath.Base(m.MovieFile.Path))
-		if playing[file] {
-			log.Printf("Archive: %s is playing, trying again later", name)
-			continue
-		}
-		files, err := videoFiles(m.MovieFile.Path)
-		if err != nil {
-			log.Printf("Archive: %s: %v", name, err)
-			continue
-		}
-		stem, other, err := a.archiveStem(m)
-		if err != nil {
-			log.Printf("Archive: %s: %v", name, err)
-			continue
-		}
-		if a.Config.DryRun {
-			log.Printf("[dry run] Archive: would copy %d file(s) of %s (%s) to %s as %q and remove it from Radarr", len(files), name, why, a.Config.MovieArchiveDir, stem)
-			continue
-		}
-		if err := copyToArchive(files, filepath.Join(a.Config.MovieArchiveDir, stem)); err != nil {
-			log.Printf("Archive: %s: %v", name, err)
-			continue
-		}
-		// The copy can take minutes: ask again before the file goes. The next run finds the copy (archivedCopy).
-		if now, err := a.playingFiles(); err != nil {
-			log.Printf("Archive: %s copied, but can't tell whether it is playing, removing it later: %v", name, err)
-			continue
-		} else if now[file] {
-			log.Printf("Archive: %s copied, but it is playing, removing it later", name)
-			continue
-		}
-		if other { // before the removal: once the movie is out of Radarr, no later run would note it
-			l := a.mergeLog()
-			l.mu.Lock()
-			l.items[archiveName(files[:1], files[0], stem)] = pendingMerge{TmdbID: m.TmdbID, Since: a.now()}
-			l.saveLocked()
-			l.mu.Unlock()
-		}
-		if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=true&addImportExclusion=true", m.ID), nil, nil); err != nil {
-			log.Printf("Archive: %s copied, but removing it from Radarr failed: %v", name, err)
-			continue
-		}
-		log.Printf("Archive: moved %s (%s) to %s as %q (%d file(s)); removed from Radarr with an exclusion", name, why, a.Config.MovieArchiveDir, stem, len(files))
-		metrics.Inc("curator_actions_total", "action", "movie_archived")
 	}
+	return picks, nil
+}
+
+// archiveMovie copies one movie to the archive, then removes it from Radarr. It logs what keeps this movie back; the
+// error is playing's, which stops the whole run.
+func (a *App) archiveMovie(m radarrMovie, why string, playing func() (map[string]bool, error)) error {
+	name := fmt.Sprintf("%s (%d)", m.Title, m.Year)
+	if !m.HasFile || m.MovieFile == nil {
+		a.debugf("Archive: %s has no file yet", name)
+		return nil
+	}
+	if err := a.deletable(m.MovieFile.Path); err != nil {
+		log.Printf("Archive: refusing %s: %v", name, err)
+		return nil
+	}
+	inUse, err := playing()
+	if err != nil {
+		return err
+	}
+	file := strings.ToLower(filepath.Base(m.MovieFile.Path))
+	if inUse[file] {
+		log.Printf("Archive: %s is playing, trying again later", name)
+		return nil
+	}
+	files, err := videoFiles(m.MovieFile.Path)
+	if err != nil {
+		log.Printf("Archive: %s: %v", name, err)
+		return nil
+	}
+	stem, other, err := a.archiveStem(m)
+	if err != nil {
+		log.Printf("Archive: %s: %v", name, err)
+		return nil
+	}
+	if a.Config.DryRun {
+		log.Printf("[dry run] Archive: would copy %d file(s) of %s (%s) to %s as %q and remove it from Radarr", len(files), name, why, a.Config.MovieArchiveDir, stem)
+		return nil
+	}
+	if err := copyToArchive(files, filepath.Join(a.Config.MovieArchiveDir, stem)); err != nil {
+		log.Printf("Archive: %s: %v", name, err)
+		return nil
+	}
+	// The copy can take minutes: ask again before the file goes. The next run finds the copy (archivedCopy).
+	if now, err := a.playingFiles(); err != nil {
+		log.Printf("Archive: %s copied, but can't tell whether it is playing, removing it later: %v", name, err)
+		return nil
+	} else if now[file] {
+		log.Printf("Archive: %s copied, but it is playing, removing it later", name)
+		return nil
+	}
+	if other { // before the removal: once the movie is out of Radarr, no later run would note it
+		l := a.mergeLog()
+		l.mu.Lock()
+		l.items[archiveName(files[:1], files[0], stem)] = pendingMerge{TmdbID: m.TmdbID, Since: a.now()}
+		l.saveLocked()
+		l.mu.Unlock()
+	}
+	if err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=true&addImportExclusion=true", m.ID), nil, nil); err != nil {
+		log.Printf("Archive: %s copied, but removing it from Radarr failed: %v", name, err)
+		return nil
+	}
+	log.Printf("Archive: moved %s (%s) to %s as %q (%d file(s)); removed from Radarr with an exclusion", name, why, a.Config.MovieArchiveDir, stem, len(files))
+	metrics.Inc("curator_actions_total", "action", "movie_archived")
+	return nil
 }
 
 // archiveName is the archive path for f: the video (files[0]) becomes stem+ext, its subtitles keep their suffix after
