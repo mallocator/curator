@@ -23,7 +23,8 @@ var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(\d{1,2})\s?e(\d{1,3})|(\d{1,
 
 // parseRelease splits a release file name into a normalized show name, season and episode.
 func parseRelease(name string) (show string, season, episode int, ok bool) {
-	base := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+	// The file extension stays: it can't match episodeToken, and in a title ("Futurama.S14E01") the last part isn't one.
+	base := strings.ToLower(name)
 	var b strings.Builder
 	for _, r := range base {
 		if isTitleRune(r) || r == '\'' {

@@ -211,6 +211,39 @@ func TestLooseEpisodeReportedAsMovieIsQueued(t *testing.T) {
 	}
 }
 
+// Jellyfin cuts a loose file's name at the first release tag, so the title can end with the episode number.
+func TestDottedTitleEndingInEpisodeIsQueued(t *testing.T) {
+	requests := map[string]func(title string) *http.Request{
+		"jellyfin": func(title string) *http.Request {
+			return jellyfinRequest(fmt.Sprintf(`{"NotificationType":"PlaybackStop","ItemType":"Movie","Name":%q,"PlayedToCompletion":true}`, title))
+		},
+		"plex": func(title string) *http.Request {
+			return plexRequest(t, fmt.Sprintf(`{"event":"media.scrobble","Metadata":{"type":"movie","title":%q}}`, title))
+		},
+	}
+	for title, episode := range map[string]bool{
+		"Futurama.S14E01": true,
+		"Futurama.14x01":  true,
+		"Mr. Nobody":      false,
+		"Vol.2":           false,
+	} {
+		for source, request := range requests {
+			a := newTestApp(t)
+			a.Routes().ServeHTTP(httptest.NewRecorder(), request(title))
+			items := a.Queue.Items()
+			if !episode {
+				if len(items) != 0 {
+					t.Errorf("%s: movie %q was queued: %+v", source, title, items)
+				}
+				continue
+			}
+			if len(items) != 1 || items[0].Series != "Futurama" || items[0].Season != 14 || items[0].Episode != 1 {
+				t.Errorf("%s: %q queued %+v, want Futurama S14E01", source, title, items)
+			}
+		}
+	}
+}
+
 // A symlink in OutputDir that points outside must not take the marker with it.
 func TestPlexMarkerDoesNotFollowSymlinkOut(t *testing.T) {
 	a := newTestApp(t)

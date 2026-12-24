@@ -18,6 +18,7 @@ func TestParseRelease(t *testing.T) {
 		{"futurama.s14e10.1080p.web.h264-cakes[EZTVx.to].mkv", "futurama", 14, 10},
 		{"Star.Trek.Strange.New.Worlds.S04E08.1080p.WEB.h264-ETHEL[EZTVx.to].mkv", "startrekstrangenewworlds", 4, 8},
 		{"The Great British Bake Off S17E01 Cake Week 1080p ALL4 WEB-DL AAC2 0 H 264-RAWR[EZTVx.to].mkv", "greatbritishbakeoff", 17, 1},
+		{"Futurama.S14E01.mkv", "futurama", 14, 1},
 		{"Lanterns - S01E02 - Trust Fall.mkv", "lanterns", 1, 2},
 		{"Hells.Kitchen.US.S25E01.1080p.HEVC.x265-MeGusta.mkv", "hellskitchenus", 25, 1},
 		{"Futurama - 1x01 - Space Pilot 3000.avi", "futurama", 1, 1},
