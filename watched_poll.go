@@ -337,17 +337,25 @@ type seenSet struct {
 	mu     sync.Mutex
 	path   string
 	marks  map[string]int64
-	loaded bool // the file existed: not the first run
+	loaded bool // the known marks were read or saved: not the first run
 }
 
 func (a *App) seenWatched() *seenSet {
 	a.seenOnce.Do(func() {
 		a.seen = &seenSet{path: a.Config.WatchedSeenFile, marks: map[string]int64{}}
+		var marks map[string]int64
 		data, err := os.ReadFile(a.seen.path)
-		if err == nil && json.Unmarshal(data, &a.seen.marks) == nil {
-			a.seen.loaded = true
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("Watched poll: reading %s: %v", a.seen.path, err)
+		if err == nil {
+			err = json.Unmarshal(data, &marks)
+		}
+		if err == nil && marks == nil {
+			err = errors.New("the file holds null instead of the known marks")
+		}
+		switch {
+		case err == nil:
+			a.seen.marks, a.seen.loaded = marks, true
+		case !errors.Is(err, os.ErrNotExist):
+			log.Printf("Watched poll: reading %s: %v; recording the current marks as known, as on a first run", a.seen.path, err)
 		}
 	})
 	return a.seen

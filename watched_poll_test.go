@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -188,5 +189,52 @@ func TestWatchedPollSkipsUnfinishedPlexItems(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A damaged seen file must be reported and start over like a first run; a missing one is a first run without an error.
+func TestWatchedPollSeenFile(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, content string
+		reason        string // in the log; empty: no error expected
+	}{
+		{"missing", "", ""},
+		{"cut off", `{"x":1`, "unexpected end of JSON input"},
+		{"null", "null", "holds null"},
+		{"wrong type", `{"x":"y"}`, "cannot unmarshal string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeServers{jellyfin: []map[string]any{jfEpisode("j1", "Bake Off", 17, 1, now.Add(-time.Hour))}}
+			jf, px := f.start(t)
+			a := pollApp(t, jf, px, now)
+			if tc.content != "" {
+				if err := os.WriteFile(a.Config.WatchedSeenFile, []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			logged := captureLog(t)
+
+			a.WatchedPoll()
+			if got := queued(a); len(got) != 0 {
+				t.Fatalf("queued %v, want nothing", got)
+			}
+			prefix := "reading " + a.Config.WatchedSeenFile + ": "
+			if tc.reason == "" {
+				if strings.Contains(logged.String(), prefix) {
+					t.Fatalf("a missing file was logged as an error:\n%s", logged)
+				}
+			} else if _, after, ok := strings.Cut(logged.String(), prefix); !ok || !strings.Contains(after, tc.reason) {
+				t.Fatalf("log misses %q with %q:\n%s", prefix, tc.reason, logged)
+			}
+
+			f.mu.Lock()
+			f.jellyfin = append(f.jellyfin, jfEpisode("j2", "Bake Off", 17, 2, now.Add(-30*time.Minute)))
+			f.mu.Unlock()
+			a.WatchedPoll()
+			if got := queued(a); len(got) != 1 || got[0] != "Bake Off S17E02 11:30" {
+				t.Fatalf("queued %v, want only the new mark", got)
+			}
+		})
 	}
 }

@@ -17,7 +17,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    finished viewing counts: an item stopped halfway, also when watching it again, waits until it is finished. A mark that is already older than `WATCHED_MAX_AGE` when it first appears was synced from the other server (WatchState copies the original date, and has copied wrong marks) and is only logged. Safeguards: the first run
    only records the current marks, and more than `WATCHED_BURST_MAX` new marks in one poll (a mass sync, e.g. by
    WatchState) are logged as held instead of queued (`curator_watched_poll_held_total`). Known marks are kept in
-   `WATCHED_SEEN_FILE`.
+   `WATCHED_SEEN_FILE`; a damaged file is logged and handled like a first run.
 2. **Episodes (and movies, see below) wait a grace period** (default 24 h) in a persistent queue, so you can rewatch or catch up.
    Watching the same episode again, or in the other server, doesn't restart the clock.
 3. **Then the show's rule applies:**
