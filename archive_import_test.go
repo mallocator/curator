@@ -208,6 +208,21 @@ func TestRemoveStandaloneStaging(t *testing.T) {
 	}
 
 	t.Setenv("ARCHIVE_IMPORT_SOCKET", "")
+	dry, logs := cfg, captureLog(t)
+	dry.DryRun = true
+	removeStandaloneStaging(dry)
+	for _, f := range []string{stale, staleMovie} {
+		if _, err := os.Lstat(f); err != nil {
+			t.Fatalf("dry run removed %s: %v", f, err)
+		}
+		if want := "[dry run] Staging cleanup: would remove " + f + "\n"; !strings.Contains(logs.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, logs)
+		}
+	}
+	if n := strings.Count(logs.String(), "Staging cleanup"); n != 2 {
+		t.Errorf("dry run logged %d files, want 2:\n%s", n, logs)
+	}
+
 	removeStandaloneStaging(cfg)
 	for _, f := range []string{stale, staleMovie} {
 		if _, err := os.Lstat(f); !os.IsNotExist(err) {

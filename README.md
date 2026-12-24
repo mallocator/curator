@@ -356,7 +356,7 @@ have identical content before a retry counts as successful. Symlinks cannot esca
 own randomly named staging files (`.curator-import-<26 base32 characters>`) are unlinked, after each copy and at
 startup for copies cut off by a restart; it has no archive delete, replace or move API. Without
 `ARCHIVE_IMPORT_SOCKET`, the main service stages its own copies the same way and removes the same stale staging
-files from its archive directories at startup. A compromised main
+files from its archive directories at startup (with `DRY_RUN` on it only logs them). A compromised main
 service can still request new copies and consume archive disk space. Isolating the importer reduces that service's
 access; it does not contain a compromise of the importer itself or of the Docker host. Requests time out after
 45 minutes; a failed or timed-out copy does not authorize the main service to remove the download.

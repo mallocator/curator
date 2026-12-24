@@ -180,7 +180,7 @@ func isStagingName(name string) bool {
 // Remove doesn't run then). It runs before the importer accepts requests, so no copy is in flight.
 func (a *archiveImporter) RemoveStaleStaging() {
 	for path, root := range a.destinations {
-		removeStaleStaging(path, root)
+		removeStaleStaging(path, root, false)
 	}
 }
 
@@ -202,13 +202,14 @@ func removeStandaloneStaging(cfg Config) {
 			log.Printf("Staging cleanup: %s: %v", path, err)
 			continue
 		}
-		removeStaleStaging(path, root)
+		removeStaleStaging(path, root, cfg.DryRun)
 		root.Close()
 	}
 }
 
 // removeStaleStaging removes only regular files with a name publishArchive generates, below root.
-func removeStaleStaging(path string, root *os.Root) {
+// A dry run only logs them.
+func removeStaleStaging(path string, root *os.Root, dryRun bool) {
 	_ = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			log.Printf("Staging cleanup: %s: %v", filepath.Join(path, name), err)
@@ -218,6 +219,10 @@ func removeStaleStaging(path string, root *os.Root) {
 			return nil
 		}
 		if !d.Type().IsRegular() || !isStagingName(d.Name()) {
+			return nil
+		}
+		if dryRun {
+			log.Printf("[dry run] Staging cleanup: would remove %s", filepath.Join(path, name))
 			return nil
 		}
 		if err := root.Remove(name); err != nil {
