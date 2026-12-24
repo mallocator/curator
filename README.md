@@ -68,7 +68,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 7, which also says how a ♥ is matched), movies Radarr doesn't
      manage (the archive), other users' folders, and a movie that is playing when it comes due (also while Plex or
      Jellyfin, if configured, doesn't answer that check: it waits until both do, however long). Movies are matched by
-     TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title and year. Queued movies
+     TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title (compared like show names) and year. Queued movies
      count as watched for the upgrade search. The watched poll queues real movies only then.
    - **Only the owner's viewing deletes** (`WATCHERS`): a file in a user's folder (`USER_FOLDERS`) is deleted only after
      that user watched it, and the grace period counts from their viewing; someone else's viewing keeps it (logged as

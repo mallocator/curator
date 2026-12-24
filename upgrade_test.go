@@ -446,6 +446,41 @@ func TestUpgradeSkipsWatchedDoubleEpisode(t *testing.T) {
 	}
 }
 
+// Plex and Jellyfin may spell a show differently from Sonarr; the cleanup finds it then, so its viewings count here too.
+func TestUpgradeSkipsWatchedEpisodeOfShowSpelledDifferently(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ watched, sonarr, want string }{
+		{"Pokémon", "Pokemon", "2"},
+		{"Pokemon", "Pokémon", "2"},
+		{"Love & Death", "Love and Death", "2"},
+		{"Love and Death", "Love & Death", "2"},
+		{"Love & Death", "Love Death", "2"},
+		{"Love and Death", "Love Death", "1,2"}, // another show
+		{"Pokémon (1997)", "Pokemon (2023)", "1,2"},
+	} {
+		var missing []map[string]any
+		for e := 1; e <= 2; e++ {
+			missing = append(missing, map[string]any{"id": e, "seasonNumber": 1, "episodeNumber": e, "monitored": true,
+				"airDateUtc": now.Add(-20 * time.Hour).Format(time.RFC3339), "series": map[string]any{"title": tc.sonarr, "qualityProfileId": 4}})
+		}
+		for _, from := range []string{"grace queue", "Jellyfin"} {
+			t.Run(tc.watched+" as "+tc.sonarr+" from "+from, func(t *testing.T) {
+				a, searched := upgradeApp(t, now, nil, missing)
+				if from == "Jellyfin" {
+					a.Jellyfin = jellyfinPlayed(t, map[string]any{"SeriesName": tc.watched, "ParentIndexNumber": 1, "IndexNumber": 1})
+				} else {
+					a.Queue.Add(WatchEvent{Source: "plex", Type: "episode", Series: tc.watched, Season: 1, Episode: 1}, now)
+				}
+				a.UpgradeSearch()
+				sort.Strings(*searched)
+				if got := strings.Join(*searched, ","); got != tc.want {
+					t.Errorf("searched %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // While a server doesn't say what it plays, an upgrade could replace the file being watched; a missing one can't be.
 func TestUpgradeSearchWithoutPlayingCheck(t *testing.T) {
 	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)

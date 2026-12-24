@@ -100,6 +100,34 @@ func TestWatchedMovieDeletedAfterGrace(t *testing.T) {
 	}
 }
 
+// Without a TMDB id the title decides, compared like show names.
+func TestWatchedMovieSpelledDifferently(t *testing.T) {
+	for _, c := range []struct {
+		watched string
+		year    int
+		radarr  string // the title of movie 1, from 2026
+		want    string
+	}{
+		{"Amélie", 2026, "Amelie", "1"},
+		{"Amelie", 2026, "Amélie", "1"},
+		{"Fast & Furious", 2026, "Fast and Furious", "1"},
+		{"Fast and Furious", 2026, "Fast & Furious", "1"},
+		{"Amélie", 2001, "Amelie", ""},                 // of another year
+		{"Fast and Furious", 2026, "Fast Furious", ""}, // another movie
+		{"Mästerplan", 2026, "Masterplan", ""},         // two movies match: neither is touched
+	} {
+		t.Run(fmt.Sprintf("%s (%d) as %s", c.watched, c.year, c.radarr), func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			f.movies[0]["title"] = c.radarr
+			watchMovie(a, "mallox", c.watched, c.year, 0, 30*time.Hour)
+			a.ProcessDue()
+			if got := f.deletedIDs(); got != c.want {
+				t.Errorf("deleted %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestWatchedMovieKept(t *testing.T) {
 	cases := []struct {
 		name, user, title string

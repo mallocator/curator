@@ -44,8 +44,8 @@ func (a *App) movieDeleteUser(user string) bool {
 	return slices.ContainsFunc(a.Config.MovieDeleteUsers, func(u string) bool { return a.meansUser(u, user) })
 }
 
-// findRadarrMovie returns the Radarr movie a queued movie refers to: by TMDB id, else by title and year when exactly
-// one movie matches. nil if Radarr doesn't have it.
+// findRadarrMovie returns the Radarr movie a queued movie refers to: by TMDB id, else by title (sameShow) and year when
+// exactly one movie matches. nil if Radarr doesn't have it.
 func findRadarrMovie(movies []radarrMovie, it PendingItem) *radarrMovie {
 	if it.TmdbID != 0 {
 		for i := range movies {
@@ -56,9 +56,10 @@ func findRadarrMovie(movies []radarrMovie, it PendingItem) *radarrMovie {
 		return nil
 	}
 	var found *radarrMovie
+	title, _ := splitYear(it.Title)
 	for i := range movies {
 		m := &movies[i]
-		if normalizeTitle(m.Title) != normalizeTitle(it.Title) || (it.Year != 0 && m.Year != it.Year) {
+		if name, _ := splitYear(m.Title); !sameShow(name, title) || (it.Year != 0 && m.Year != it.Year) {
 			continue
 		}
 		if found != nil {

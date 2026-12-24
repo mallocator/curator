@@ -597,17 +597,25 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	return items, nil
 }
 
-// watchedEpisodes holds the years in the names of the watched shows (0: none), by show name, season and episode.
+// watchedEpisodes holds the years in the names of the watched shows (0: none), by watchedKeys.
 type watchedEpisodes map[string][]int
 
-func watchedKey(series string, season, episode int) string {
-	return fmt.Sprintf("%s|%d|%d", normalizeTitle(series), season, episode)
+// watchedKeys returns an episode's key for each spelling of its show. Two shows are the same (sameShow) if they share
+// one of these keys.
+func watchedKeys(series string, season, episode int) [2]string {
+	name, _ := splitYear(series)
+	keys := showSpellings(name)
+	for i, spelling := range keys {
+		keys[i] = fmt.Sprintf("%d|%s|%d|%d", i, spelling, season, episode)
+	}
+	return keys
 }
 
 func (w watchedEpisodes) add(series string, season, episode int) {
 	_, year := splitYear(series)
-	k := watchedKey(series, season, episode)
-	w[k] = append(w[k], year)
+	for _, k := range watchedKeys(series, season, episode) {
+		w[k] = append(w[k], year)
+	}
 }
 
 // has reports whether the episode of a Sonarr show was, or may have been, watched: only two different years tell
@@ -616,7 +624,12 @@ func (w watchedEpisodes) has(title string, year, season, episode int) bool {
 	if _, y := splitYear(title); y != 0 {
 		year = y
 	}
-	return slices.ContainsFunc(w[watchedKey(title, season, episode)], func(y int) bool { return y == 0 || year == 0 || y == year })
+	for _, k := range watchedKeys(title, season, episode) {
+		if slices.ContainsFunc(w[k], func(y int) bool { return y == 0 || year == 0 || y == year }) {
+			return true
+		}
+	}
+	return false
 }
 
 // addPlayedEpisodes adds the episodes any Jellyfin user has played.
