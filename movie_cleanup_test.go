@@ -346,3 +346,87 @@ func TestMovieWaitsForPlayingCheck(t *testing.T) {
 		}
 	}
 }
+
+// favoriteApp is movieApp with mallox's Jellyfin favourites, as the JSON of their items.
+func favoriteApp(t *testing.T, favorites string) (*App, *fakeRadarrMovies) {
+	t.Helper()
+	a, f, _ := movieApp(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Users":
+			w.Write([]byte(`[{"Id":"u1","Name":"mallox"}]`))
+		case "/Users/u1/Items":
+			if !strings.Contains(r.URL.Query().Get("Fields"), "Path") {
+				t.Errorf("Jellyfin leaves the path out unless asked: %s", r.URL.RawQuery)
+			}
+			fmt.Fprintf(w, `{"Items":[%s]}`, favorites)
+		default:
+			w.Write([]byte(`[]`)) // no sessions
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a.Jellyfin = NewJellyfin(srv.URL, "k")
+	a.Config.JellyfinArchiveUsers = []string{"mallox"}
+	a.Config.MovieArchiveTag = "no such tag"
+	a.Config.MovieArchiveDir = t.TempDir()
+	return a, f
+}
+
+// A ♥ on a movie Jellyfin has no TMDB id for counts too: matched by file name, else by title and year.
+func TestFavoriteWithoutTmdbIsArchived(t *testing.T) {
+	for name, tc := range map[string]struct{ favorite, deleted, archived string }{
+		"title and year":      {`{"Name":"Runner","ProductionYear":2026,"ProviderIds":{}}`, "", "1"},
+		"year in the name":    {`{"Name":"runner (2026)"}`, "", "1"},
+		"no year":             {`{"Name":"Runner"}`, "", "1"},
+		"empty TMDB id":       {`{"Name":"Runner","ProductionYear":2026,"ProviderIds":{"Tmdb":""}}`, "", "1"},
+		"file name":           {`{"Name":"x","Path":"/media/Runner (2026)/runner (2026) (WEBDL-1080p).mkv"}`, "", "1"},
+		"file before title":   {`{"Name":"Masterplan","Path":"/media/Runner (2026) (WEBDL-1080p).mkv"}`, "", "1"},
+		"another year":        {`{"Name":"Runner","ProductionYear":1987}`, "1", ""},
+		"not in Radarr":       {`{"Name":"Heat","ProductionYear":1995,"Path":"/archive/Heat (1995).mkv"}`, "1", ""},
+		"another TMDB id":     {`{"Name":"Runner","ProductionYear":2026,"ProviderIds":{"Tmdb":"5"}}`, "1", ""},
+		"no favourite at all": {``, "1", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f := favoriteApp(t, tc.favorite)
+			watchMovie(a, "mallox", "Runner", 2026, 1377237, 25*time.Hour)
+			a.ProcessDue()
+			if f.deletedIDs() != tc.deleted || len(a.Queue.Items()) != 0 {
+				t.Fatalf("after watching: deleted %q, want %q; queue %+v", f.deletedIDs(), tc.deleted, a.Queue.Items())
+			}
+			f.deleted = nil
+			a.ArchiveMovies()
+			files, _ := os.ReadDir(a.Config.MovieArchiveDir)
+			if f.deletedIDs() != tc.archived || (len(files) == 1) != (tc.archived != "") {
+				t.Fatalf("archived %q as %v, want %q", f.deletedIDs(), files, tc.archived)
+			}
+		})
+	}
+}
+
+// A ♥ that could mean more than one movie keeps them all, watched ones queued, until Jellyfin tells which it is.
+func TestUnclearFavoriteKeepsMovies(t *testing.T) {
+	a, f := favoriteApp(t, `{"Name":"Runner","Path":"/media/loose.mkv"}`)
+	f.movies[3]["title"], f.movies[3]["year"] = "Runner", 1987
+	before, logged := counterValue(gaveUpSeries), captureLog(t)
+	watchMovie(a, "mallox", "Runner", 2026, 1377237, 25*time.Hour)
+	checkOften(a)
+	wantStillQueued(t, a, before)
+	if !strings.Contains(logged.String(), `favourite "Runner" (/media/loose.mkv)`) {
+		t.Errorf("the log of the cleanup doesn't name the favourite:\n%s", logged)
+	}
+	logged.Reset()
+	a.ArchiveMovies()
+	if !strings.Contains(logged.String(), `favourite "Runner" (/media/loose.mkv)`) {
+		t.Errorf("the log of the archive step doesn't name the favourite:\n%s", logged)
+	}
+	if files, _ := os.ReadDir(a.Config.MovieArchiveDir); f.deletedIDs() != "" || len(files) != 0 {
+		t.Fatalf("removed %q, archived %v", f.deletedIDs(), files)
+	}
+
+	f.movies[3]["title"] = "Masterplan"
+	a.ProcessDue()
+	a.ArchiveMovies()
+	if f.deletedIDs() != "1" || len(a.Queue.Items()) != 0 {
+		t.Fatalf("once clear: archived %q, queue %+v", f.deletedIDs(), a.Queue.Items())
+	}
+}

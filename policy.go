@@ -10,8 +10,8 @@ import (
 )
 
 // maxAttempts is how often an item may fail before it leaves the queue: about two hours with the default 5-minute
-// interval. Checks while an app isn't answering (errOutage) or a configured Jellyfin user doesn't exist
-// (errNoSuchUser) don't count.
+// interval. Checks while an app isn't answering (errOutage), a configured Jellyfin user doesn't exist
+// (errNoSuchUser) or a Jellyfin favourite can't be told apart (errUnclearFavorite) don't count.
 const maxAttempts = 24
 
 func logf(format string, args ...any) { log.Printf(format, args...) }
@@ -23,7 +23,7 @@ func (a *App) ProcessDue() {
 		if errors.Is(err, errOwnerWait) || errors.Is(err, errPlaying) {
 			continue // the owner watched it recently, or it's playing: due later, not a failure
 		}
-		if errors.Is(err, errOutage) || errors.Is(err, errNoSuchUser) {
+		if errors.Is(err, errOutage) || errors.Is(err, errNoSuchUser) || errors.Is(err, errUnclearFavorite) {
 			log.Printf("%s: %v (will retry, not counted as an attempt)", it, err)
 			continue
 		}

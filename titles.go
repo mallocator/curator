@@ -54,7 +54,7 @@ func isTitleRune(r rune) bool {
 
 // sameShow reports whether two show names without their years are the same. Release names leave accents out, and write
 // "&" as "and" or leave it out too. An "and" in a name counts: "Love and Death" isn't "Love Death", "Love & Death" is
-// either. Only for shows: accounts "rené" and "rene" are two people, so normalizeTitle keeps accents.
+// either. For shows and films, not accounts: "rené" and "rene" are two people, so normalizeTitle keeps accents.
 func sameShow(a, b string) bool {
 	x, y := showSpellings(a), showSpellings(b)
 	return x[0] == y[0] || x[1] == y[1]

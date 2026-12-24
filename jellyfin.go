@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,47 +86,147 @@ func (j *Jellyfin) allMovies(fields string, out any) error {
 // ProcessDue keeps the movie without counting an attempt.
 var errNoSuchUser = errors.New("no such Jellyfin user")
 
-// FavoriteMovies returns the TMDB IDs of the movies the named users marked as favourite. A name Jellyfin doesn't have
-// is an error (errNoSuchUser): that user's favourites would be missed.
-func (j *Jellyfin) FavoriteMovies(users []string) (map[int]bool, error) {
+// tmdbID reads the TMDB id among an item's ProviderIds; 0 when Jellyfin has none.
+func tmdbID(providerIDs map[string]string) int {
+	for k, v := range providerIDs {
+		if strings.EqualFold(k, "tmdb") {
+			id, _ := strconv.Atoi(v)
+			return id
+		}
+	}
+	return 0
+}
+
+// favoriteMovie is a movie marked as favourite that Jellyfin didn't identify.
+type favoriteMovie struct {
+	Name string
+	Year int
+	Path string
+}
+
+func (f favoriteMovie) String() string {
+	name := fmt.Sprintf("%q", f.Name)
+	if f.Year != 0 {
+		name += fmt.Sprintf(" (%d)", f.Year)
+	}
+	if f.Path != "" {
+		name += " (" + f.Path + ")"
+	}
+	return name
+}
+
+// candidates returns the Radarr movies a favourite can mean: those with its file name (the folders differ between
+// containers), narrowed by title and year if there are several, else those with its title and year.
+func (f favoriteMovie) candidates(movies []radarrMovie) []radarrMovie {
+	title, year := splitYear(f.Name)
+	if f.Year != 0 {
+		year = f.Year
+	}
+	var byFile, byName, both []radarrMovie
+	for _, m := range movies {
+		file := f.Path != "" && m.MovieFile != nil && strings.EqualFold(filepath.Base(f.Path), filepath.Base(m.MovieFile.Path))
+		name, _ := splitYear(m.Title)
+		named := sameShow(name, title) && (year == 0 || m.Year == 0 || m.Year == year)
+		if file {
+			byFile = append(byFile, m)
+		}
+		if named {
+			byName = append(byName, m)
+		}
+		if file && named {
+			both = append(both, m)
+		}
+	}
+	switch {
+	case len(both) > 0:
+		return both
+	case len(byFile) > 0:
+		return byFile
+	}
+	return byName
+}
+
+// favoriteMovies are the movies marked as favourite: by TMDB id, and those without one.
+type favoriteMovies struct {
+	tmdb         map[int]bool
+	unidentified []favoriteMovie
+}
+
+// inRadarr returns the ids (Radarr's) of the marked movies, and for movies that only may be marked, because a
+// favourite without a TMDB id fits several, that favourite.
+func (f favoriteMovies) inRadarr(movies []radarrMovie) (marked map[int]bool, unclear map[int]favoriteMovie) {
+	marked, unclear = map[int]bool{}, map[int]favoriteMovie{}
+	for _, m := range movies {
+		if f.tmdb[m.TmdbID] {
+			marked[m.ID] = true
+		}
+	}
+	for _, fav := range f.unidentified {
+		found := fav.candidates(movies)
+		for _, m := range found {
+			if len(found) == 1 {
+				marked[m.ID] = true
+			} else {
+				unclear[m.ID] = fav
+			}
+		}
+	}
+	for id := range marked {
+		delete(unclear, id)
+	}
+	return marked, unclear
+}
+
+// errUnclearFavorite marks a movie that may be a favourite. ProcessDue keeps it, without counting an attempt, until
+// Jellyfin has identified the favourite.
+var errUnclearFavorite = errors.New("could mean several movies in Radarr; identify it in Jellyfin")
+
+func unclearFavorite(f favoriteMovie) error {
+	return fmt.Errorf("favourite %s %w", f, errUnclearFavorite)
+}
+
+// FavoriteMovies returns the movies the named users marked as favourite. A name Jellyfin doesn't have is an error
+// (errNoSuchUser): that user's favourites would be missed.
+func (j *Jellyfin) FavoriteMovies(users []string) (favoriteMovies, error) {
 	type jellyfinUser struct {
 		ID   string `json:"Id"`
 		Name string `json:"Name"`
 	}
 	var all []jellyfinUser
 	if err := j.get("/Users", &all); err != nil {
-		return nil, err
+		return favoriteMovies{}, err
 	}
 	for _, n := range users {
 		if !slices.ContainsFunc(all, func(u jellyfinUser) bool { return strings.EqualFold(n, u.Name) }) {
-			return nil, fmt.Errorf("JELLYFIN_ARCHIVE_USERS: %w: %q", errNoSuchUser, n)
+			return favoriteMovies{}, fmt.Errorf("JELLYFIN_ARCHIVE_USERS: %w: %q", errNoSuchUser, n)
 		}
 	}
-	ids := map[int]bool{}
+	favs := favoriteMovies{tmdb: map[int]bool{}}
 	for _, u := range all {
 		if !slices.ContainsFunc(users, func(n string) bool { return strings.EqualFold(n, u.Name) }) {
 			continue
 		}
 		var items struct {
 			Items []struct {
+				Name        string            `json:"Name"`
+				Year        int               `json:"ProductionYear"`
+				Path        string            `json:"Path"`
 				ProviderIds map[string]string `json:"ProviderIds"`
 			} `json:"Items"`
 		}
-		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Movie"}, "Filters": {"IsFavorite"}, "Fields": {"ProviderIds"}}
+		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Movie"}, "Filters": {"IsFavorite"}, "Fields": {"ProviderIds,Path"}}
 		if err := j.get("/Users/"+u.ID+"/Items?"+q.Encode(), &items); err != nil {
-			return nil, err
+			return favoriteMovies{}, err
 		}
 		for _, it := range items.Items {
-			for k, v := range it.ProviderIds {
-				if strings.EqualFold(k, "tmdb") {
-					if id, err := strconv.Atoi(v); err == nil {
-						ids[id] = true
-					}
-				}
+			if id := tmdbID(it.ProviderIds); id > 0 {
+				favs.tmdb[id] = true
+			} else {
+				favs.unidentified = append(favs.unidentified, favoriteMovie{Name: it.Name, Year: it.Year, Path: it.Path})
 			}
 		}
 	}
-	return ids, nil
+	return favs, nil
 }
 
 // MergeArchiveVersions links the Jellyfin items of one film (TMDB id) below pathPrefix into one item with several

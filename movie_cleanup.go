@@ -15,6 +15,7 @@ import (
 // in the folders of MOVIE_DELETE_USERS (USER_FOLDERS keys) are touched, and only after that folder's owner watched
 // them (WATCHERS, owners.go). Kept instead:
 //   - movies tagged MOVIE_ARCHIVE_TAG or ♥'d by JELLYFIN_ARCHIVE_USERS (ArchiveMovies copies those to the archive),
+//   - movies that may be ♥'d: Jellyfin has no TMDB id for the favourite and it fits several (they stay queued),
 //   - movies Radarr doesn't manage (the archive, manual downloads),
 //   - a movie that is playing when it comes due, or while Jellyfin or Plex doesn't say what it plays (retried on the
 //     next run).

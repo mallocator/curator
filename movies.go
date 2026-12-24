@@ -51,7 +51,8 @@ type radarrMovie struct {
 	} `json:"movieFile"`
 }
 
-// archiveMark says why a movie is marked for the archive: its tag or a favourite in Jellyfin; "" when it isn't.
+// archiveMark says why a movie is marked for the archive: its tag or a favourite in Jellyfin; "" when it isn't. A
+// favourite that only may be this movie is an error (errUnclearFavorite).
 func (a *App) archiveMark(m radarrMovie) (string, error) {
 	tags, err := a.Radarr.TagMap()
 	if err != nil {
@@ -67,8 +68,19 @@ func (a *App) archiveMark(m radarrMovie) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("jellyfin favourites: %w", err) // a ♥ must never be missed
 		}
-		if fav[m.TmdbID] {
+		movies := []radarrMovie{m}
+		if len(fav.unidentified) > 0 && !fav.tmdb[m.TmdbID] { // the others tell whether such a favourite is this one
+			movies = nil
+			if err := a.Radarr.do("GET", "/api/v3/movie", nil, &movies); err != nil {
+				return "", err
+			}
+		}
+		marked, unclear := fav.inRadarr(movies)
+		if marked[m.ID] {
 			return "favourite in Jellyfin", nil
+		}
+		if f, ok := unclear[m.ID]; ok {
+			return "", unclearFavorite(f)
 		}
 	}
 	return "", nil
@@ -292,14 +304,13 @@ func (a *App) ArchiveMovies() {
 			tagID = id
 		}
 	}
-	favorites := map[int]bool{}
+	var favorites favoriteMovies
 	if a.Jellyfin != nil && len(a.Config.JellyfinArchiveUsers) > 0 {
 		if favorites, err = a.Jellyfin.FavoriteMovies(a.Config.JellyfinArchiveUsers); err != nil {
 			log.Printf("Archive: jellyfin favourites: %v", err)
-			favorites = map[int]bool{}
 		}
 	}
-	if tagID < 0 && len(favorites) == 0 {
+	if tagID < 0 && len(favorites.tmdb) == 0 && len(favorites.unidentified) == 0 {
 		return
 	}
 	var movies []radarrMovie
@@ -307,14 +318,18 @@ func (a *App) ArchiveMovies() {
 		log.Printf("Archive: %v", err)
 		return
 	}
+	marked, unclear := favorites.inRadarr(movies)
 	var playing map[string]bool // asked once per run, when there is a movie to archive
 	for _, m := range movies {
 		why := "tagged " + a.Config.MovieArchiveTag
 		switch {
 		case slices.Contains(m.Tags, tagID):
-		case favorites[m.TmdbID]:
+		case marked[m.ID]:
 			why = "favourite in Jellyfin"
 		default:
+			if f, ok := unclear[m.ID]; ok {
+				log.Printf("Archive: %s (%d): %v", m.Title, m.Year, unclearFavorite(f))
+			}
 			continue
 		}
 		name := fmt.Sprintf("%s (%d)", m.Title, m.Year)

@@ -59,7 +59,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
      `watched, not archived: deleted …`, `curator_actions_total{action="movie_deleted"}`). Kept: movies tagged
-     `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 7), movies Radarr doesn't
+     `MOVIE_ARCHIVE_TAG` or ♥'d by `JELLYFIN_ARCHIVE_USERS` (they go to the archive, step 7, which also says how a ♥ is matched), movies Radarr doesn't
      manage (the archive), other users' folders, and a movie that is playing when it comes due (also while Plex or
      Jellyfin, if configured, doesn't answer that check: it waits until both do, however long). Movies are matched by
      TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title and year. Queued movies
@@ -137,7 +137,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    fails, the next check tries again and keeps the copy already in the archive (same content, whatever its name)
    instead of adding a second one. A movie that is playing waits for a later check, also while Plex or Jellyfin, if
    configured, doesn't answer whether it is; one that starts playing during the copy is removed from Radarr later.
-   Checked every `CHECK_INTERVAL`.
+   Checked every `CHECK_INTERVAL`. A ♥ is matched to Radarr's movie by TMDB id. If Jellyfin has none for it, the file
+   name counts, then title and year (a year only one side knows is ignored). If such a ♥ fits several movies, none of
+   them is archived for it or deleted after watching: the log names the favourite (`could mean several movies in
+   Radarr`), and watched ones stay queued until you identify it in Jellyfin.
 8. **Download health** (with the sweep): Sonarr/Radarr downloads that will never import are removed from qBittorrent
    through the app's queue, blocklisted, and searched again: fakes (an executable or archive instead of a video,
    nothing importable), torrents without any data for `STALL_TIMEOUT`, and torrents stopped before they finished

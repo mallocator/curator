@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -215,14 +214,8 @@ func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 			if at.Before(since) {
 				break
 			}
-			tmdb := 0
-			for k, v := range it.ProviderIds {
-				if strings.EqualFold(k, "tmdb") {
-					tmdb, _ = strconv.Atoi(v)
-				}
-			}
 			out = append(out, polledWatch{Source: "jellyfin", User: u.Name, ItemID: it.ID, Movie: true, Title: it.Name,
-				Year: it.Year, TmdbID: tmdb, At: at})
+				Year: it.Year, TmdbID: tmdbID(it.ProviderIds), At: at})
 		}
 	}
 	return out, nil
