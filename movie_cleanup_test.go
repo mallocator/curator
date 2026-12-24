@@ -126,6 +126,27 @@ func TestWatchedMovieKept(t *testing.T) {
 	}
 }
 
+func TestMovieDeletionTellsUsersWithTheSameNameApart(t *testing.T) {
+	for _, tc := range []struct{ name, deleteUsers, viewer, want string }{
+		{"owner watched", "2-alex", "alex", "1"},
+		{"namesake watched", "2-alex,5-alex", "alex5", ""},
+		{"deletion only for the namesake", "5-alex", "alex", ""},
+		{"a plain name could be either", "alex", "alex", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f, dl := movieApp(t)
+			a.Config.UserFolders = map[string]string{"2-alex": filepath.Join(dl, "ravi"), "5-alex": filepath.Join(dl, "alice")}
+			a.Config.Watchers = map[string]string{"alex": "2-alex", "alex5": "5-alex"}
+			a.Config.MovieDeleteUsers = strings.Split(tc.deleteUsers, ",")
+			watchMovie(a, tc.viewer, "Runner", 2026, 1377237, 30*time.Hour)
+			a.ProcessDue()
+			if f.deletedIDs() != tc.want {
+				t.Fatalf("deleted %q, want %q", f.deletedIDs(), tc.want)
+			}
+		})
+	}
+}
+
 // Radarr stores its tags in lower case, whatever the setting says.
 func TestWatchedMovieArchivedWhateverTheTagsCase(t *testing.T) {
 	a, f, _ := movieApp(t)

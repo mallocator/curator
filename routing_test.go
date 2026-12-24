@@ -20,6 +20,7 @@ type fakeArr struct {
 
 	created  []string // tag labels created via POST
 	noMallox bool     // tag list lacks "1-mallox"
+	moves    bool     // a PUT changes the item, as in the real app
 }
 
 func newFakeArr(t *testing.T, kind string, items []map[string]any) (*fakeArr, *httptest.Server) {
@@ -36,7 +37,7 @@ func newFakeArr(t *testing.T, kind string, items []map[string]any) (*fakeArr, *h
 			json.NewEncoder(w).Encode(t)
 		case r.URL.Path == "/api/v3/tag":
 			tags := []SonarrTag{{ID: 1, Label: "delete-after-watch"}, {ID: 2, Label: "2-alice"},
-				{ID: 4, Label: "5 - alice"}, {ID: 5, Label: "7-guest"}}
+				{ID: 4, Label: "2 - alice"}, {ID: 6, Label: "5-alice"}, {ID: 5, Label: "7-guest"}}
 			if !f.noMallox {
 				tags = append(tags, SonarrTag{ID: 3, Label: "1-mallox"})
 			}
@@ -47,6 +48,11 @@ func newFakeArr(t *testing.T, kind string, items []map[string]any) (*fakeArr, *h
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
 			f.puts[r.URL.Path+"?"+r.URL.RawQuery] = body
+			for i, it := range f.items {
+				if f.moves && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/%v", it["id"])) {
+					f.items[i] = body
+				}
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -66,7 +72,7 @@ func TestRouteMovesSeriesToRequesterFolder(t *testing.T) {
 	a := routeApp(t)
 	fs, srv := newFakeArr(t, "series", []map[string]any{
 		{"id": 10, "title": "Bridgerton", "path": "/downloads/ravi/tv/Bridgerton", "tags": []int{1, 2}},  // Alice: move
-		{"id": 11, "title": "Old Tag", "path": "/downloads/ravi/tv/Old Tag", "tags": []int{4}},           // "5 - alice": move
+		{"id": 11, "title": "Old Tag", "path": "/downloads/ravi/tv/Old Tag", "tags": []int{4}},           // "2 - alice": move
 		{"id": 12, "title": "Severance", "path": "/downloads/ravi/tv/Severance", "tags": []int{3}},       // mallox, already right
 		{"id": 13, "title": "The Simpsons", "path": "/downloads/ravi/tv/The Simpsons", "tags": []int{1}}, // no user tag
 		{"id": 14, "title": "Guest Show", "path": "/downloads/ravi/tv/Guest Show", "tags": []int{5}},     // unmapped user
@@ -224,10 +230,58 @@ func TestRouteTagDryRun(t *testing.T) {
 func TestRouteWithSeerrStyleKeysStillMoves(t *testing.T) {
 	a := routeApp(t)
 	a.Config.UserFolders = map[string]string{"2-alice": "/downloads/alice", "1-mallox": "/downloads/ravi"}
-	fs, srv := newFakeArr(t, "series", []map[string]any{{"id": 10, "title": "X", "path": "/downloads/ravi/tv/X", "tags": []int{4}}}) // "5 - alice"
+	fs, srv := newFakeArr(t, "series", []map[string]any{{"id": 10, "title": "X", "path": "/downloads/ravi/tv/X", "tags": []int{4}}}) // "2 - alice"
 	a.Sonarr = NewSonarr(srv.URL, "k")
 	a.Route()
 	if fs.puts["/api/v3/series/10?moveFiles=true"]["path"] != "/downloads/alice/tv/X" {
 		t.Fatalf("puts %v", fs.puts)
+	}
+}
+
+func TestRouteTellsUsersWithTheSameNameApart(t *testing.T) {
+	a := routeApp(t)
+	a.Config.UserFolders = map[string]string{"2-alice": "/downloads/a2", "5-alice": "/downloads/a5"}
+	fs, srv := newFakeArr(t, "series", []map[string]any{
+		{"id": 10, "title": "Two", "path": "/downloads/tv/Two", "tags": []int{2}},
+		{"id": 11, "title": "Two, old tag", "path": "/downloads/tv/Two, old tag", "tags": []int{4}},
+		{"id": 12, "title": "Five", "path": "/downloads/a2/tv/Five", "tags": []int{6}},
+	})
+	fs.moves = true
+	a.Sonarr = NewSonarr(srv.URL, "k")
+	want := []string{"/downloads/a2/tv/Two", "/downloads/a2/tv/Two, old tag", "/downloads/a5/tv/Five"}
+	for run := range 50 {
+		a.Route()
+		for i, path := range want {
+			if fs.items[i]["path"] != path {
+				t.Fatalf("run %d: %v is in %v, want %s", run+1, fs.items[i]["title"], fs.items[i]["path"], path)
+			}
+		}
+	}
+}
+
+func TestUserKey(t *testing.T) {
+	for _, tc := range []struct {
+		keys, label, want string
+	}{
+		{"2-alex,5-alex", "5-alex", "5-alex"},
+		{"2-alex,5-alex", "2 - Alex", "2-alex"},
+		{"2-alex,5-alex", "3-alex", ""},
+		{"2-alex,5-alex", "alex", ""}, // could be either
+		{"2-alex", "3-alex", ""},      // another Seerr user
+		{"2-alex", "alex", "2-alex"},
+		{"alex", "3-alex", "alex"},
+		{"alex,2-alex", "2-alex", "2-alex"},
+		{"alex,2-alex", "3-alex", "alex"},
+		{"alex,2-alex", "alex", "alex"},
+		{"2-alex", "2-sam", ""},
+	} {
+		a := newTestApp(t)
+		a.Config.UserFolders = map[string]string{}
+		for _, k := range strings.Split(tc.keys, ",") {
+			a.Config.UserFolders[k] = "/downloads/" + k
+		}
+		if got := a.userKey(tc.label); got != tc.want {
+			t.Errorf("keys %s: userKey(%q) = %q, want %q", tc.keys, tc.label, got, tc.want)
+		}
 	}
 }

@@ -49,6 +49,21 @@ func TestOtherUsersViewingKeepsOwnersFile(t *testing.T) {
 	}
 }
 
+func TestViewerWithTheOwnersNameKeepsTheFile(t *testing.T) {
+	a, fs := appWithOwners(t, map[string]string{"alex": "2-alex", "alex5": "5-alex"})
+	a.Config.UserFolders = map[string]string{"2-alex": a.Config.UserFolders["1-mallox"], "5-alex": "/downloads/alex5"}
+	watchBy(a, "alex5", "The Simpsons", 38, 2, 30*time.Hour)
+	a.ProcessDue()
+	if len(fs.deleted) != 0 {
+		t.Fatalf("deleted %v: 5-alex's viewing must not delete 2-alex's file", fs.deleted)
+	}
+	watchBy(a, "alex", "The Simpsons", 38, 2, 25*time.Hour)
+	a.ProcessDue()
+	if fmt.Sprint(fs.deleted) != "[11]" {
+		t.Fatalf("2-alex watched it: deleted %v", fs.deleted)
+	}
+}
+
 func TestGracePeriodCountsFromOwnersViewing(t *testing.T) {
 	a, fs := appWithOwners(t, houseWatchers)
 	watchBy(a, "Alice", "The Simpsons", 38, 2, 30*time.Hour)

@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"log"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -17,14 +19,43 @@ import (
 //     user's tag, so every item ends up tagged by owner. The tag label is the USER_FOLDERS key.
 // Everything else is left alone.
 
-var userTagLabel = regexp.MustCompile(`^\d+\s?-\s?(.+)$`)
+var userTagLabel = regexp.MustCompile(`^(\d+)\s?-\s?(.+)$`)
 
-// userName returns the user part of a Seerr tag label or USER_FOLDERS key ("2-alice", "2 - alice", "alice").
-func userName(label string) string {
+// userID is a Seerr user id, "" for a plain name, and the normalized user name.
+type userID struct{ num, name string }
+
+// parseUser reads a Seerr tag label or USER_FOLDERS key ("2-alice", "2 - alice", "alice").
+func parseUser(label string) userID {
 	if m := userTagLabel.FindStringSubmatch(label); m != nil {
-		return normalizeTitle(m[1])
+		return userID{m[1], normalizeTitle(m[2])}
 	}
-	return normalizeTitle(label)
+	return userID{"", normalizeTitle(label)}
+}
+
+// userKey returns the USER_FOLDERS key a tag label or setting means: the one with the same number and name, else the
+// only one with the same name where the key or the label has no number. "" if there is none, or more than one.
+func (a *App) userKey(label string) string {
+	want := parseUser(label)
+	var byName []string
+	for _, key := range slices.Sorted(maps.Keys(a.Config.UserFolders)) {
+		id := parseUser(key)
+		if id == want {
+			return key
+		}
+		if id.name == want.name && (id.num == "" || want.num == "") {
+			byName = append(byName, key)
+		}
+	}
+	if len(byName) != 1 {
+		return ""
+	}
+	return byName[0]
+}
+
+// meansUser reports whether label means the user of this USER_FOLDERS key.
+func (a *App) meansUser(label, key string) bool {
+	k := a.userKey(label)
+	return k != "" && parseUser(k) == parseUser(key)
 }
 
 // userBase returns the USER_FOLDERS key and base folder for the first tag that names a mapped user.
@@ -33,11 +64,8 @@ func (a *App) userBase(labels []string) (user, base string) {
 		if !userTagLabel.MatchString(l) {
 			continue
 		}
-		name := userName(l)
-		for u, b := range a.Config.UserFolders {
-			if userName(u) == name {
-				return u, b
-			}
+		if u := a.userKey(l); u != "" {
+			return u, a.Config.UserFolders[u]
 		}
 	}
 	return "", ""

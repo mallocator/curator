@@ -40,7 +40,7 @@ func (a *App) waitWhilePlaying(it PendingItem, paths ...string) error {
 
 // movieDeleteUser reports whether user (a USER_FOLDERS key) has movie deletion on.
 func (a *App) movieDeleteUser(user string) bool {
-	return slices.ContainsFunc(a.Config.MovieDeleteUsers, func(u string) bool { return userName(u) == userName(user) })
+	return slices.ContainsFunc(a.Config.MovieDeleteUsers, func(u string) bool { return a.meansUser(u, user) })
 }
 
 // findRadarrMovie returns the Radarr movie a queued movie refers to: by TMDB id, else by title and year when exactly

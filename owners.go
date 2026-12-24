@@ -44,7 +44,7 @@ func (a *App) ownerCheck(it PendingItem, path string) (ok, wait bool, why string
 	}
 	var who []string
 	for _, w := range it.Watchers {
-		if u := a.watcherUser(w.User); u != "" && userName(u) == userName(owner) {
+		if u := a.watcherUser(w.User); u != "" && a.meansUser(u, owner) {
 			if a.now().Sub(w.At) >= a.Config.GracePeriod {
 				return true, false, ""
 			}
@@ -56,7 +56,7 @@ func (a *App) ownerCheck(it PendingItem, path string) (ok, wait bool, why string
 		}
 		who = append(who, name)
 	}
-	return false, false, fmt.Sprintf("it's in %s's folder and was watched only by %s", userName(owner), strings.Join(who, ", "))
+	return false, false, fmt.Sprintf("it's in %s's folder and was watched only by %s", owner, strings.Join(who, ", "))
 }
 
 // ownerKeeps runs ownerCheck before a delete. keep=true: the file stays, with errOwnerWait while the owner's grace

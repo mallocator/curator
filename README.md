@@ -77,6 +77,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    (`2-alice=/downloads/alice,1-mallox=/downloads/ravi`; keys are Seerr's tag labels `<user id>-<name>`):
    - shows and movies carrying a mapped user's tag are moved through Sonarr/Radarr (`moveFiles=true`) into that user's
      `<folder>/tv` or `<folder>/movies`, from a default folder such as `/downloads/tv` or another user's folder;
+   - a tag means the key with the same number and name (`2 - alice` from older Seerr versions is `2-alice`), so
+     `2-alex` and `5-alex` are two people. The name alone counts only for a key without a number: `alex` takes the tag
+     of any alex who has no key of their own. A tag with another number (`3-alex` with only `2-alex` set) is treated as
+     an unmapped user's. `WATCHERS` and `MOVIE_DELETE_USERS` are matched to keys the same way; a plain `alex` there
+     means `2-alex` only while no other key has that name, otherwise it means nobody and the files stay;
    - those in the archive folders or `PROTECTED_DIRS` are never moved, whatever their tag;
    - shows and movies without a user tag that sit in a user's folder (added or imported directly) get that user's
      tag, so everything ends up tagged by owner.
@@ -252,7 +257,7 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
 | `RADARR_URL`, `RADARR_API_KEY` | | Radarr for per-user movie folders |
-| `USER_FOLDERS` | | `2-alice=/base,1-mallox=/base2` (Seerr tag labels; a plain name also routes but can't be created as a tag) |
+| `USER_FOLDERS` | | `2-alice=/base,1-mallox=/base2` (Seerr tag labels; a plain name also routes but can't be created as a tag; step 4 says how a tag is matched to a key) |
 | `WATCHERS` | | `mallocator=1-mallox,owner=1-mallox,alice=2-alice`: viewing account → `USER_FOLDERS` key; only the folder's owner's viewing deletes (empty: anyone's) |
 | `TV_SUBDIR`, `MOVIE_SUBDIR` | `tv`, `movies` | Subfolders below each user's base |
 | `SIMKL_CLIENT_ID`, `SIMKL_TOKEN_FILE` | , `/data/simkl.json` | Simkl app and token (`access_token`, `refresh_token`, `expires_in`, `obtained_at`) |
