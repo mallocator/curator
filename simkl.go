@@ -120,11 +120,7 @@ func (s *Simkl) token() (string, error) {
 	}
 	nt.ObtainedAt = s.Now().Unix()
 	out, _ := json.Marshal(nt)
-	tmp := s.TokenFile + ".tmp"
-	if err := os.WriteFile(tmp, out, 0600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, s.TokenFile); err != nil {
+	if err := replaceFile(s.TokenFile, out, 0o600); err != nil {
 		return "", err
 	}
 	log.Printf("Simkl: access token renewed")

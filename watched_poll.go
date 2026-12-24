@@ -403,11 +403,7 @@ func (s *seenSet) Save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := replaceFile(s.path, data, 0o644); err != nil {
 		return err
 	}
 	s.loaded = true

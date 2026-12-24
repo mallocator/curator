@@ -22,19 +22,25 @@ func readState(name, path string, v any) {
 	}
 }
 
-// writeState saves v at path atomically (temp file and rename); an empty path keeps it in memory only.
+// writeState saves v at path (replaceFile); an empty path keeps it in memory only.
 func writeState(name, path string, v any) {
 	if path == "" {
 		return
 	}
 	data, err := json.MarshalIndent(v, "", " ")
 	if err == nil {
-		tmp := path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o644); err == nil {
-			err = os.Rename(tmp, path)
-		}
+		err = replaceFile(path, data, 0o644)
 	}
 	if err != nil {
 		log.Printf("%s: saving %s: %v", name, path, err)
 	}
+}
+
+// replaceFile writes data to a temp file beside path and renames it over path, so a failed write leaves the old file as it was.
+func replaceFile(path string, data []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

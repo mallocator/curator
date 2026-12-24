@@ -80,14 +80,10 @@ func (m *ruleMemory) save() error {
 		return nil
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
+	if err == nil {
+		err = replaceFile(m.path, data, 0o644)
+	}
 	if err != nil {
-		return fmt.Errorf("saving %s: %w", m.path, err)
-	}
-	tmp := m.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return fmt.Errorf("saving %s: %w", m.path, err)
-	}
-	if err := os.Rename(tmp, m.path); err != nil {
 		return fmt.Errorf("saving %s: %w", m.path, err)
 	}
 	return nil

@@ -197,12 +197,7 @@ func (q *Queue) saveLocked() {
 		logf("Error creating state directory: %v", err)
 		return
 	}
-	tmp := q.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		logf("Error writing queue: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, q.path); err != nil {
+	if err := replaceFile(q.path, data, 0o644); err != nil {
 		logf("Error saving queue: %v", err)
 	}
 }

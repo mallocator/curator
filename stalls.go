@@ -54,10 +54,7 @@ func (c *stallClock) save() {
 	}
 	data, err := json.Marshal(c.records)
 	if err == nil {
-		tmp := c.path + ".tmp"
-		if err = os.WriteFile(tmp, data, 0o644); err == nil {
-			err = os.Rename(tmp, c.path)
-		}
+		err = replaceFile(c.path, data, 0o644)
 	}
 	if err != nil {
 		log.Printf("Downloads: saving %s: %v", c.path, err)
