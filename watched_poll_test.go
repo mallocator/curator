@@ -19,12 +19,31 @@ type fakeServers struct {
 	mu       sync.Mutex
 	jellyfin []map[string]any // Items for user "mallox", served by their Type
 	plex     []map[string]any // Metadata of the one show section
+	down     []string         // what fails: "jellyfin" or "plex", or only "jellyfin movies" or "plex movies"
+}
+
+func (f *fakeServers) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+// fails answers with an error when the server, or its movies when the request asks for them, is down.
+func (f *fakeServers) fails(w http.ResponseWriter, server string, movies bool) bool {
+	down := slices.Contains(f.down, server) || movies && slices.Contains(f.down, server+" movies")
+	if down {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}
+	return down
 }
 
 func (f *fakeServers) start(t *testing.T) (jf, px *httptest.Server) {
 	jf = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.fails(w, "jellyfin", strings.Contains(r.URL.Query().Get("IncludeItemTypes"), "Movie")) {
+			return
+		}
 		switch {
 		case r.URL.Path == "/Users":
 			json.NewEncoder(w).Encode([]map[string]string{{"Id": "u1", "Name": "mallox"}})
@@ -44,6 +63,9 @@ func (f *fakeServers) start(t *testing.T) (jf, px *httptest.Server) {
 	px = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.fails(w, "plex", r.URL.Query().Get("type") == "1") {
+			return
+		}
 		if r.URL.Path == "/library/sections" {
 			json.NewEncoder(w).Encode(map[string]any{"MediaContainer": map[string]any{"Directory": []map[string]string{{"key": "2", "type": "show"}, {"key": "1", "type": "movie"}}}})
 			return
@@ -242,6 +264,124 @@ func TestWatchedPollSeenFile(t *testing.T) {
 			a.WatchedPoll()
 			if got := queued(a); len(got) != 1 || got[0] != "Bake Off S17E02 11:30" {
 				t.Fatalf("queued %v, want only the new mark", got)
+			}
+		})
+	}
+}
+
+// A server that doesn't answer the first poll in full has its first run later, also after a restart in between: the
+// marks it had until then are recorded, not queued. The other server's new marks are queued meanwhile.
+func TestWatchedPollFirstRunPerServer(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		down []string
+		want []string // queued while down still fails
+	}{
+		{"both answer", nil, []string{"Bake Off S17E02 11:30", "Scrubs S02E04 11:30"}},
+		{"plex down", []string{"plex"}, []string{"Bake Off S17E02 11:30"}},
+		{"jellyfin down", []string{"jellyfin"}, []string{"Scrubs S02E04 11:30"}},
+		{"both down", []string{"jellyfin", "plex"}, nil},
+		{"plex without its movies", []string{"plex movies"}, []string{"Bake Off S17E02 11:30"}},
+		{"jellyfin without its movies", []string{"jellyfin movies"}, []string{"Scrubs S02E04 11:30"}},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %v", tc.name, restart), func(t *testing.T) {
+				f := &fakeServers{
+					jellyfin: []map[string]any{jfEpisode("j1", "Bake Off", 17, 1, now.Add(-2*time.Hour))},
+					plex:     []map[string]any{plexEpisode("p1", "Scrubs", 2, 3, now.Add(-3*time.Hour))},
+					down:     tc.down,
+				}
+				jf, px := f.start(t)
+				a := pollApp(t, jf, px, now)
+				a.Config.WatchedBurstMax = 10 // so the burst limit doesn't hide a wrongly queued mark
+				poll := func(when string, want []string) {
+					t.Helper()
+					a.WatchedPoll()
+					got := queued(a)
+					slices.Sort(got)
+					if !slices.Equal(got, want) {
+						t.Fatalf("%s: queued %v, want %v", when, got, want)
+					}
+					if restart {
+						a = &App{Config: a.Config, Queue: a.Queue, Jellyfin: a.Jellyfin, Plex: a.Plex, Now: a.Now}
+					}
+				}
+				poll("first poll", nil)
+
+				f.set(func() {
+					f.jellyfin = append(f.jellyfin, jfEpisode("j2", "Bake Off", 17, 2, now.Add(-30*time.Minute)))
+					f.plex = append(f.plex, plexEpisode("p2", "Scrubs", 2, 4, now.Add(-30*time.Minute)))
+				})
+				poll("still down", tc.want)
+
+				f.set(func() { f.down = nil })
+				poll("first full answer", tc.want)
+
+				f.set(func() {
+					f.jellyfin = append(f.jellyfin, jfEpisode("j3", "Bake Off", 17, 3, now.Add(-10*time.Minute)))
+					f.plex = append(f.plex, plexEpisode("p3", "Scrubs", 2, 5, now.Add(-10*time.Minute)))
+				})
+				want := append([]string{"Bake Off S17E03 11:50", "Scrubs S02E05 11:50"}, tc.want...)
+				slices.Sort(want)
+				poll("new marks", want)
+			})
+		}
+	}
+}
+
+// A first run is over only once its marks are saved: until then a restart would have to start it again.
+func TestWatchedPollFirstRunLastsUntilSaved(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	f := &fakeServers{}
+	jf, px := f.start(t)
+	a := pollApp(t, jf, px, now)
+	blockSave(t, a, a.Config.WatchedSeenFile)
+	a.WatchedPoll()
+
+	f.set(func() { f.plex = []map[string]any{plexEpisode("p1", "Scrubs", 2, 3, now.Add(-time.Hour))} })
+	a.WatchedPoll()
+	if got := queued(a); len(got) != 0 {
+		t.Fatalf("not saved yet: queued %v, want nothing", got)
+	}
+
+	if err := os.Remove(a.Config.WatchedSeenFile + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	a.WatchedPoll()
+	f.set(func() { f.plex = append(f.plex, plexEpisode("p2", "Scrubs", 2, 4, now.Add(-time.Hour))) })
+	a.WatchedPoll()
+	if got := queued(a); len(got) != 1 || got[0] != "Scrubs S02E04 11:00" {
+		t.Fatalf("saved: queued %v, want only the new mark", got)
+	}
+}
+
+// A seen file from before first runs were kept per server has only marks, or none: both servers' first runs are over.
+func TestWatchedPollKeepsExistingSeenFile(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	known := now.Add(-2 * time.Hour)
+	f := &fakeServers{
+		jellyfin: []map[string]any{jfEpisode("j1", "Bake Off", 17, 1, known), jfEpisode("j2", "Bake Off", 17, 2, now.Add(-time.Hour))},
+		plex:     []map[string]any{plexEpisode("p1", "Scrubs", 2, 3, now.Add(-time.Hour))},
+	}
+	jf, px := f.start(t)
+	for name, tc := range map[string]struct {
+		content string
+		want    []string
+	}{
+		"with marks": {fmt.Sprintf(`{"jellyfin|mallox|j1|%d":%d}`, known.Unix(), known.Unix()), []string{"Bake Off S17E02 11:00", "Scrubs S02E03 11:00"}},
+		"empty":      {"{}", []string{"Bake Off S17E01 10:00", "Bake Off S17E02 11:00", "Scrubs S02E03 11:00"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := pollApp(t, jf, px, now)
+			if err := os.WriteFile(a.Config.WatchedSeenFile, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.WatchedPoll()
+			got := queued(a)
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("queued %v, want %v", got, tc.want)
 			}
 		})
 	}

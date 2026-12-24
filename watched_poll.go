@@ -17,7 +17,8 @@ import (
 // A server's watched mark is the truth, so an episode marked watched by hand counts too, and a viewing on one server
 // counts without waiting for WatchState to sync it to the other.
 //
-// Safeguards: the first run only records what is already marked (baseline, nothing queued); a mark that is already
+// Safeguards: a server's first run only records what is already marked (baseline, nothing queued), and lasts until all
+// its requests in one poll succeeded, so marks it couldn't report yet aren't taken for new ones; a mark that is already
 // older than WATCHED_MAX_AGE when it first shows up is a synced one (WatchState copies the original date, often hours
 // or days later, and has copied wrong marks) and is ignored; and a poll finding more than WATCHED_BURST_MAX new marks
 // (a mass sync or a "mark season watched") queues none of them, so a faulty sync can't trigger mass deletion.
@@ -30,32 +31,31 @@ import (
 func (a *App) WatchedPoll() {
 	since := a.now().Add(-a.Config.WatchedLookback)
 	var found []polledWatch
+	answered := map[string]bool{}
+	ask := func(server string, requests ...func(time.Time) ([]polledWatch, error)) {
+		answered[server] = true
+		for _, request := range requests {
+			w, err := request(since)
+			if err != nil {
+				log.Printf("Watched poll: %v", err)
+				answered[server] = false
+			}
+			found = append(found, w...)
+		}
+	}
 	if a.Jellyfin != nil {
-		w, err := a.Jellyfin.PlayedEpisodes(since)
-		if err != nil {
-			log.Printf("Watched poll: %v", err)
-		}
-		found = append(found, w...)
-		w, err = a.Jellyfin.PlayedMoviesSince(since)
-		if err != nil {
-			log.Printf("Watched poll: %v", err)
-		}
-		found = append(found, w...)
+		ask("jellyfin", a.Jellyfin.PlayedEpisodes, a.Jellyfin.PlayedMoviesSince)
 	}
 	if a.Plex != nil {
-		w, err := a.Plex.WatchedEpisodes(since)
-		if err != nil {
-			log.Printf("Watched poll: %v", err)
-		}
-		found = append(found, w...)
-		w, err = a.Plex.WatchedMovies(since)
-		if err != nil {
-			log.Printf("Watched poll: %v", err)
-		}
-		found = append(found, w...)
+		ask("plex", a.Plex.WatchedEpisodes, a.Plex.WatchedMovies)
 	}
 	seen := a.seenWatched()
-	baseline := seen.Empty()
+	baseline := map[string]int{} // marks recorded per server in its first run
+	for _, server := range polledServers {
+		if seen.Has(firstRunKey(server)) {
+			baseline[server] = 0
+		}
+	}
 	var fresh, stale []polledWatch
 	for _, w := range found {
 		if w.Movie {
@@ -69,7 +69,9 @@ func (a *App) WatchedPoll() {
 			continue
 		}
 		seen.Add(w.key(), w.At)
-		if !baseline && w.At.Before(a.now().Add(-a.Config.WatchedMaxAge)) {
+		if _, first := baseline[w.Source]; first {
+			baseline[w.Source]++
+		} else if w.At.Before(a.now().Add(-a.Config.WatchedMaxAge)) {
 			stale = append(stale, w)
 		} else {
 			fresh = append(fresh, w)
@@ -79,15 +81,28 @@ func (a *App) WatchedPoll() {
 		log.Printf("Watched poll: ignoring %s: marked %s ago, probably synced from the other server", w, a.now().Sub(w.At).Round(time.Minute))
 	}
 	metrics.Add("curator_watched_poll_stale_total", float64(len(stale)))
+	for server := range baseline {
+		if answered[server] {
+			seen.Remove(firstRunKey(server))
+		} else {
+			seen.Add(firstRunKey(server), a.now()) // today's date keeps it from being pruned
+		}
+	}
 	seen.Prune(since.Add(-24 * time.Hour))
 	if err := seen.Save(); err != nil {
 		log.Printf("Watched poll: saving %s: %v", seen.path, err)
+		for server := range baseline {
+			seen.Add(firstRunKey(server), a.now()) // a first run is over once its marks are saved
+		}
 	}
-	switch {
-	case baseline:
-		log.Printf("Watched poll: first run, recorded %d watched marks since %s as known (nothing queued)", len(fresh), since.Format(time.RFC3339))
-		return
-	case len(fresh) > a.Config.WatchedBurstMax:
+	for server, recorded := range baseline {
+		if complete, polled := answered[server]; complete {
+			log.Printf("Watched poll: first run for %s, recorded %d watched marks since %s as known (nothing queued)", server, recorded, since.Format(time.RFC3339))
+		} else if polled {
+			log.Printf("Watched poll: %s didn't answer in full; its marks are only recorded as known until it does (%d now)", server, recorded)
+		}
+	}
+	if len(fresh) > a.Config.WatchedBurstMax {
 		log.Printf("Watched poll: %d new watched marks at once (more than %d), probably a sync; not queuing them:", len(fresh), a.Config.WatchedBurstMax)
 		for _, w := range fresh {
 			log.Printf("  held: %s", w)
@@ -352,12 +367,18 @@ func (p *Plex) WatchedEpisodes(since time.Time) ([]polledWatch, error) {
 	return out, nil
 }
 
+// polledServers are the values of polledWatch.Source.
+var polledServers = []string{"jellyfin", "plex"}
+
+// firstRunKey is in the seen set as long as the server's first run isn't over. A file without it, such as one from
+// before first runs were kept per server, means that it is over.
+func firstRunKey(server string) string { return "first run|" + server }
+
 // seenSet remembers the watched marks already handled (key -> unix time of the mark), persisted next to the queue.
 type seenSet struct {
-	mu     sync.Mutex
-	path   string
-	marks  map[string]int64
-	loaded bool // the known marks were read or saved: not the first run
+	mu    sync.Mutex
+	path  string
+	marks map[string]int64
 }
 
 func (a *App) seenWatched() *seenSet {
@@ -371,20 +392,18 @@ func (a *App) seenWatched() *seenSet {
 		if err == nil && marks == nil {
 			err = errors.New("the file holds null instead of the known marks")
 		}
-		switch {
-		case err == nil:
-			a.seen.marks, a.seen.loaded = marks, true
-		case !errors.Is(err, os.ErrNotExist):
+		if err == nil {
+			a.seen.marks = marks
+			return
+		}
+		for _, server := range polledServers {
+			a.seen.Add(firstRunKey(server), a.now())
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("Watched poll: reading %s: %v; recording the current marks as known, as on a first run", a.seen.path, err)
 		}
 	})
 	return a.seen
-}
-
-func (s *seenSet) Empty() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.loaded
 }
 
 func (s *seenSet) Has(k string) bool {
@@ -398,6 +417,12 @@ func (s *seenSet) Add(k string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.marks[k] = at.Unix()
+}
+
+func (s *seenSet) Remove(k string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.marks, k)
 }
 
 func (s *seenSet) Prune(before time.Time) {
@@ -417,9 +442,5 @@ func (s *seenSet) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := replaceFile(s.path, data, 0o644); err != nil {
-		return err
-	}
-	s.loaded = true
-	return nil
+	return replaceFile(s.path, data, 0o644)
 }

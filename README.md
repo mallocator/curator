@@ -18,7 +18,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't
    seen are queued with their watch time; an episode marked watched by hand counts too. On Plex only a
    finished viewing counts: an item stopped halfway, also when watching it again, waits until it is finished. A mark that is already older than `WATCHED_MAX_AGE` when it first appears was synced from the other server (WatchState copies the original date, and has copied wrong marks) and is only logged. Safeguards: the first run
-   only records the current marks, and more than `WATCHED_BURST_MAX` new marks in one poll (a mass sync, e.g. by
+   only records the current marks (for each server, until it has answered one poll without an error: a server that is
+   down at the start gets its first run later), and more than `WATCHED_BURST_MAX` new marks in one poll (a mass sync, e.g. by
    WatchState) are logged as held instead of queued (`curator_watched_poll_held_total`). Known marks are kept in
    `WATCHED_SEEN_FILE`; a damaged file is logged and handled like a first run.
 2. **Episodes (and movies, see below) wait a grace period** (default 24 h) in a persistent queue, so you can rewatch or catch up.
