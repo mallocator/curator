@@ -1229,17 +1229,18 @@ func TestSeerrUpgradeNeverArrives(t *testing.T) {
 // An issue closed by hand during the new search leaves the movie in Radarr when its download goes on or arrived.
 func TestSeerrUpgradeClosedWithLateDownload(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		late func(*fakeUpgradeEnv, time.Time)
-		keep bool
+		name    string
+		late    func(*fakeUpgradeEnv, time.Time)
+		keep    bool
+		pending bool // looked at again until the download arrives or stops
 	}{
-		{"stands still", func(*fakeUpgradeEnv, time.Time) {}, false},
-		{"goes on", func(env *fakeUpgradeEnv, _ time.Time) { env.queue[0]["sizeleft"] = 100 }, true},
+		{"stands still", func(*fakeUpgradeEnv, time.Time) {}, false, false},
+		{"goes on", func(env *fakeUpgradeEnv, _ time.Time) { env.queue[0]["sizeleft"] = 100 }, true, true},
 		{"arrived", func(env *fakeUpgradeEnv, now time.Time) {
 			f := radarrFile(2160, 24, now, 3)
 			f["id"] = 99
 			env.queue, env.movies[99] = nil, f
-		}, true},
+		}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, a, now := slowDownload(t)
@@ -1252,8 +1253,81 @@ func TestSeerrUpgradeClosedWithLateDownload(t *testing.T) {
 			}
 			env.fail = nil
 			a.SeerrUpgrades()
-			if rec := a.seerrUpgradeLog().items[5]; (env.movies[99] != nil) != tc.keep || rec.Remove || rec.Stage != "closed" {
-				t.Errorf("movies %v record %+v, want the movie kept: %v", env.movies, rec, tc.keep)
+			if rec := a.seerrUpgradeLog().items[5]; (env.movies[99] != nil) != tc.keep || rec.Remove != tc.pending || rec.Stage != "closed" {
+				t.Errorf("movies %v record %+v, want the movie kept: %v, removal pending: %v", env.movies, rec, tc.keep, tc.pending)
+			}
+		})
+	}
+}
+
+// closedWhileDownloading closes the issue of a movie curator added while its download goes on, after the grab or during
+// the new search, and lets another 5 days of slow progress pass.
+func closedWhileDownloading(t *testing.T, stage string) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, a, now := slowDownload(t)
+	a.seerrUpgradeLog().items[5].Stage = stage
+	env.issues = nil
+	for day := range 5 {
+		env.queue[0]["sizeleft"] = 4000 - day
+		a.SeerrUpgrades()
+		*now = now.Add(24 * time.Hour)
+	}
+	if env.movies[99] == nil || len(env.deleted) != 0 {
+		t.Fatalf("still downloading: movies %v deleted %v", env.movies, env.deleted)
+	}
+	return env, a, now
+}
+
+// A movie kept for its download after the issue was closed goes, with its exclusion, once that download is lost.
+func TestSeerrUpgradeClosedThenDownloadLost(t *testing.T) {
+	for _, stage := range []string{"grabbed", "searching"} {
+		for name, inQueue := range map[string]bool{"stalled": true, "left the queue": false} {
+			t.Run(stage+", "+name, func(t *testing.T) {
+				env, a, now := closedWhileDownloading(t, stage)
+				if !inQueue {
+					env.queue = nil
+				}
+				a.SeerrUpgrades() // a day after the last progress; an empty queue may be Radarr restarting
+				if env.movies[99] == nil {
+					t.Fatal("removed before the 3 days were over")
+				}
+				*now = now.Add(3 * 24 * time.Hour)
+				env.fail = map[string]int{"DELETE /api/v3/movie/99": http.StatusServiceUnavailable}
+				a.SeerrUpgrades()
+				a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil // the state survives a restart
+				env.fail = nil
+				a.SeerrUpgrades()
+				a.SeerrUpgrades()
+				if len(env.movies) != 0 || len(env.exclusions) != 1 || len(env.deleted) != 1 || a.seerrUpgradeLog().items[5].Remove {
+					t.Errorf("movies %v exclusions %v deleted %v, want it removed once with its exclusion", env.movies, env.exclusions, env.deleted)
+				}
+			})
+		}
+	}
+}
+
+// Once the file is there, the movie is the archive step's, however long that takes. This also holds for the download of
+// an earlier issue, after a new one took the movie over.
+func TestSeerrUpgradeClosedThenDownloadArrives(t *testing.T) {
+	for _, takenOver := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken over %v", takenOver), func(t *testing.T) {
+			env, a, now := closedWhileDownloading(t, "grabbed")
+			if takenOver {
+				env.issues = []map[string]any{videoIssue(6, 754, 2)}
+				a.SeerrUpgrades()
+				env.issues = nil
+				env.queue[0]["sizeleft"] = 100
+				a.SeerrUpgrades()
+			}
+			f := radarrFile(2160, 24, *now, 3)
+			f["id"] = 99
+			env.queue, env.movies[99] = nil, f
+			for range 10 {
+				a.SeerrUpgrades()
+				*now = now.Add(24 * time.Hour)
+			}
+			if env.movies[99] == nil || len(env.deleted) != 0 {
+				t.Errorf("movies %v deleted %v, want it left to the archive step", env.movies, env.deleted)
 			}
 		})
 	}
