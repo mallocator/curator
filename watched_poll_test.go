@@ -238,3 +238,70 @@ func TestWatchedPollSeenFile(t *testing.T) {
 		})
 	}
 }
+
+// The servers show a loose episode file as a movie titled like its release name: it counts as the episode, with and
+// without MOVIE_DELETE_USERS. Real movies count only with it, and without it they don't add to the burst.
+func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	at := now.Add(-time.Hour)
+	jfMovie := func(id, title string) map[string]any {
+		return map[string]any{"Id": id, "Name": title, "UserData": map[string]any{"LastPlayedDate": at.Format(time.RFC3339Nano)}}
+	}
+	plexMovie := func(id, title string) map[string]any {
+		return map[string]any{"ratingKey": id, "type": "movie", "title": title, "lastViewedAt": at.Unix(), "viewCount": 1}
+	}
+	for _, server := range []struct {
+		name  string
+		movie func(id, title string) map[string]any
+		items func(f *fakeServers) *[]map[string]any
+	}{
+		{"jellyfin", jfMovie, func(f *fakeServers) *[]map[string]any { return &f.jellyfin }},
+		{"plex", plexMovie, func(f *fakeServers) *[]map[string]any { return &f.plex }},
+	} {
+		for _, tc := range []struct {
+			name   string
+			users  []string
+			movies int // real movies watched along with the episode
+		}{
+			{"with MOVIE_DELETE_USERS", []string{"mallox"}, 1},
+			{"without MOVIE_DELETE_USERS", nil, 4}, // more than the burst limit of 3
+		} {
+			t.Run(server.name+" "+tc.name, func(t *testing.T) {
+				f := &fakeServers{}
+				jf, px := f.start(t)
+				a := pollApp(t, jf, px, now)
+				a.Config.MovieDeleteUsers = tc.users
+				a.WatchedPoll() // baseline
+
+				watched := []map[string]any{server.movie("e1", "Bake Off S17E01 1080p")}
+				for i := range tc.movies {
+					watched = append(watched, server.movie(fmt.Sprintf("m%d", i), fmt.Sprintf("Runner %c", 'A'+i)))
+				}
+				f.mu.Lock()
+				*server.items(f) = watched
+				f.mu.Unlock()
+				a.WatchedPoll()
+
+				var episodes, movies []PendingItem
+				for _, it := range a.Queue.Items() {
+					if it.Kind == "movie" {
+						movies = append(movies, it)
+					} else {
+						episodes = append(episodes, it)
+					}
+				}
+				if len(episodes) != 1 || episodes[0].Series != "Bake Off" || episodes[0].Season != 17 || episodes[0].Episode != 1 ||
+					!episodes[0].WatchedAt.Equal(at) || episodes[0].Source != server.name+"-poll" {
+					t.Errorf("episodes queued: %+v, want Bake Off S17E01", episodes)
+				}
+				want := 0
+				if tc.users != nil {
+					want = tc.movies
+				}
+				if len(movies) != want {
+					t.Errorf("movies queued: %+v, want %d", movies, want)
+				}
+			})
+		}
+	}
+}

@@ -8,8 +8,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 1. **Watched events** come from Plex webhooks (`media.scrobble`, needs Plex Pass) and the Jellyfin
    [Webhook plugin](https://github.com/jellyfin/jellyfin-plugin-webhook) (Playback Stop, played to completion).
    No Tautulli needed. Every watched item is logged, and optionally gets a marker file in `OUTPUT_DIR`.
-   A "movie" whose title is a release name (`Show S17E01 ...`) counts as that episode: loose episode files in a
-   download folder show up as movies in Jellyfin's mixed libraries.
+   A "movie" whose title is a release name (`Show S17E01 ...`) counts as that episode, from the webhooks and the
+   watched poll, also without `MOVIE_DELETE_USERS`: loose episode files in a download folder show up as movies in
+   Jellyfin's mixed libraries and Plex movie libraries.
    **Watched poll** (every `WATCHED_POLL_INTERVAL`): webhooks get lost (a client reports a wrong stop position, the
    container restarts), so curator also asks the servers which episodes are *marked* watched: every Jellyfin user,
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't
@@ -63,7 +64,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      manage (the archive), other users' folders, and a movie that is playing when it comes due (also while Plex or
      Jellyfin, if configured, doesn't answer that check: it waits until both do, however long). Movies are matched by
      TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title and year. Queued movies
-     count as watched for the upgrade search. The watched poll includes movies then.
+     count as watched for the upgrade search. The watched poll queues real movies only then.
    - **Only the owner's viewing deletes** (`WATCHERS`): a file in a user's folder (`USER_FOLDERS`) is deleted only after
      that user watched it, and the grace period counts from their viewing; someone else's viewing keeps it (logged as
      `keeping … watched only by …`, metric `curator_actions_total{action="kept_not_owner"}`). An item

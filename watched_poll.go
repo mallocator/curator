@@ -22,10 +22,13 @@ import (
 // or days later, and has copied wrong marks) and is ignored; and a poll finding more than WATCHED_BURST_MAX new marks
 // (a mass sync or a "mark season watched") queues none of them, so a faulty sync can't trigger mass deletion.
 // MaxAge must cover a long playback, because Jellyfin dates a viewing from its start. Deletion rules are unchanged:
-// Sonarr tag, then the grace period. With MOVIE_DELETE_USERS movies are polled too (movie_cleanup.go).
+// Sonarr tag, then the grace period.
+//
+// Movies are polled too, because the servers show a loose episode file as a movie (movieOrEpisode): it counts as the
+// episode. Real movies count only with MOVIE_DELETE_USERS (movie_cleanup.go); without it they are dropped first, so
+// they don't add to the burst.
 func (a *App) WatchedPoll() {
 	since := a.now().Add(-a.Config.WatchedLookback)
-	movies := len(a.Config.MovieDeleteUsers) > 0
 	var found []polledWatch
 	if a.Jellyfin != nil {
 		w, err := a.Jellyfin.PlayedEpisodes(since)
@@ -33,13 +36,11 @@ func (a *App) WatchedPoll() {
 			log.Printf("Watched poll: %v", err)
 		}
 		found = append(found, w...)
-		if movies {
-			w, err := a.Jellyfin.PlayedMoviesSince(since)
-			if err != nil {
-				log.Printf("Watched poll: %v", err)
-			}
-			found = append(found, w...)
+		w, err = a.Jellyfin.PlayedMoviesSince(since)
+		if err != nil {
+			log.Printf("Watched poll: %v", err)
 		}
+		found = append(found, w...)
 	}
 	if a.Plex != nil {
 		w, err := a.Plex.WatchedEpisodes(since)
@@ -47,18 +48,23 @@ func (a *App) WatchedPoll() {
 			log.Printf("Watched poll: %v", err)
 		}
 		found = append(found, w...)
-		if movies {
-			w, err := a.Plex.WatchedMovies(since)
-			if err != nil {
-				log.Printf("Watched poll: %v", err)
-			}
-			found = append(found, w...)
+		w, err = a.Plex.WatchedMovies(since)
+		if err != nil {
+			log.Printf("Watched poll: %v", err)
 		}
+		found = append(found, w...)
 	}
 	seen := a.seenWatched()
 	baseline := seen.Empty()
 	var fresh, stale []polledWatch
 	for _, w := range found {
+		if w.Movie {
+			if e := movieOrEpisode(w.Source, w.Title); e.Type == "episode" {
+				w.Movie, w.Series, w.Season, w.Episode = false, e.Series, e.Season, e.Episode
+			} else if len(a.Config.MovieDeleteUsers) == 0 {
+				continue
+			}
+		}
 		if seen.Has(w.key()) {
 			continue
 		}
