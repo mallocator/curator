@@ -86,7 +86,7 @@ type groupStats struct {
 	mu      sync.Mutex
 	path    string
 	Groups  map[string][]float64 `json:"groups"` // lower-case group -> MB/min of its last files
-	Files   map[string]int64     `json:"files"`  // measured files (unix time first seen), so each counts once
+	Files   map[string]int64     `json:"files"`  // files counted for their group (unix time), so each counts once
 	Flagged map[string]int64     `json:"flagged"`
 }
 
@@ -199,10 +199,8 @@ func (a *App) CheckImports() {
 				if n := len(g.Groups[k]); n > 20 {
 					g.Groups[k] = g.Groups[k][n-20:]
 				}
+				g.Files[f.Key] = now.Unix()
 			}
-		}
-		if _, done := g.Files[f.Key]; !done {
-			g.Files[f.Key] = now.Unix()
 		}
 		if _, done := g.Flagged[f.Key]; f.mislabeled() && !done && f.HistoryQuery != "" {
 			if a.flagMislabeled(apps[f.App], f) {

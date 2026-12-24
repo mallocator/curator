@@ -119,10 +119,7 @@ func TestCheckImportsOfOlderEpisodes(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
 	defer srv.Close()
-	a := newTestApp(t)
-	a.Now = func() time.Time { return now }
-	a.Config.UpgradeWindow = 14 * day
-	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+	a := newImportsApp(t, now)
 	a.Sonarr, a.Radarr = NewSonarr(srv.URL+"/sonarr", "k"), NewArr(srv.URL+"/radarr", "k")
 
 	groups := func() string {
@@ -231,10 +228,7 @@ func TestCheckImportsOfMislabeledMovies(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(answer)
 			}))
 			defer srv.Close()
-			a := newTestApp(t)
-			a.Now = func() time.Time { return now }
-			a.Config.UpgradeWindow = 14 * 24 * time.Hour
-			a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+			a := newImportsApp(t, now)
 			a.Radarr = NewArr(srv.URL, "k")
 			a.CheckImports()
 			a.CheckImports()
@@ -346,10 +340,51 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 	}
 }
 
+// newImportsApp is a test app at the given time that checks the imports of the last two weeks.
+func newImportsApp(t *testing.T, now time.Time) *App {
+	t.Helper()
+	a := newTestApp(t)
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow = 14 * 24 * time.Hour
+	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+	return a
+}
+
+// Radarr may report a file before its runtime: it counts for its group once the runtime is there, and only once.
+func TestCheckImportsMeasuresLateRuntime(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	runtime := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var movies []any
+		for id := 1; id <= 3; id++ {
+			movies = append(movies, map[string]any{"id": id, "title": "Film", "year": 1990 + id, "movieFile": map[string]any{
+				"id": id, "size": 100 << 20, "releaseGroup": "TinyRip", "dateAdded": now.Add(-time.Hour).Format(time.RFC3339),
+				"mediaInfo": map[string]any{"runTime": runtime}}})
+		}
+		_ = json.NewEncoder(w).Encode(movies)
+	}))
+	defer srv.Close()
+	a := newImportsApp(t, now)
+	a.Radarr = NewArr(srv.URL, "k")
+	for i, check := range []struct {
+		runtime string
+		want    int
+	}{{"", 0}, {"1:00:00", 3}, {"1:00:00", 3}} {
+		runtime = check.runtime
+		a.CheckImports()
+		if n := len(a.groupStats().Groups["tinyrip"]); n != check.want {
+			t.Errorf("check %d (runtime %q): %d files measured, want %d", i+1, check.runtime, n, check.want)
+		}
+	}
+	if !a.groupStats().starved("TinyRip", 12) {
+		t.Error("TinyRip is not passed over")
+	}
+}
+
 // Marking a grab failed makes the app fetch a replacement, so a mislabeled file in the archive is only measured.
 func TestCheckImportsLeavesArchiveAlone(t *testing.T) {
 	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
-	a := newTestApp(t)
+	a := newImportsApp(t, now)
 	var files, imports, movies []any
 	for i, dir := range append(useArchive(a), "/downloads/ravi/X") {
 		id := i + 1
@@ -381,9 +416,6 @@ func TestCheckImportsLeavesArchiveAlone(t *testing.T) {
 		}[r.URL.Path])
 	}))
 	defer srv.Close()
-	a.Now = func() time.Time { return now }
-	a.Config.UpgradeWindow = 14 * 24 * time.Hour
-	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
 	a.Sonarr, a.Radarr = NewSonarr(srv.URL+"/sonarr", "k"), NewArr(srv.URL+"/radarr", "k")
 	a.CheckImports()
 	slices.Sort(failed)
