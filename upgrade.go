@@ -509,13 +509,9 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 }
 
 type radarrUpgradeMovie struct {
-	ID               int    `json:"id"`
-	TmdbID           int    `json:"tmdbId"`
-	Title            string `json:"title"`
-	Year             int    `json:"year"`
+	radarrMovie
 	Monitored        bool   `json:"monitored"`
 	IsAvailable      bool   `json:"isAvailable"`
-	HasFile          bool   `json:"hasFile"`
 	Added            string `json:"added"`
 	DigitalRelease   string `json:"digitalRelease"`
 	PhysicalRelease  string `json:"physicalRelease"`
@@ -547,8 +543,17 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			watched, playedKnown = map[int]bool{}, false
 		}
 	}
-	for id := range a.Queue.MovieIDs() { // watched and waiting to be deleted
-		watched[id] = true
+	known := make([]radarrMovie, len(movies))
+	for i, m := range movies {
+		known[i] = m.radarrMovie
+	}
+	for _, p := range a.Queue.Items() { // watched and waiting to be deleted: matched as the cleanup does
+		if p.Kind != "movie" {
+			continue
+		}
+		if m := findRadarrMovie(known, p); m != nil {
+			watched[m.TmdbID] = true
+		}
 	}
 	var items []upgradeItem
 	for _, m := range movies {

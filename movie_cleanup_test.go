@@ -89,9 +89,6 @@ func TestWatchedMovieDeletedAfterGrace(t *testing.T) {
 	if f.deletedIDs() != "" || len(a.Queue.Items()) != 1 {
 		t.Fatalf("within the grace period: deleted %q, queue %+v", f.deletedIDs(), a.Queue.Items())
 	}
-	if !a.Queue.MovieIDs()[1377237] {
-		t.Error("a queued movie counts as watched for the upgrade search")
-	}
 	later := a.now().Add(23 * time.Hour)
 	a.Now = func() time.Time { return later }
 	a.ProcessDue()

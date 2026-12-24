@@ -797,3 +797,47 @@ func TestUpgradeSearchLeavesArchiveAlone(t *testing.T) {
 		t.Errorf("searched %q, %d grabs, want only the download (1) and the missing one (2) of each app", got, grabs)
 	}
 }
+
+// Queued movies count as watched by the cleanup's rule: TMDB id, else title and year (CUR-156).
+func TestUpgradeSearchSkipsQueuedMovies(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	movie := func(id, tmdb int, title string, year int) map[string]any {
+		return map[string]any{"id": id, "tmdbId": tmdb, "title": title, "year": year, "monitored": true, "isAvailable": true,
+			"hasFile": true, "added": now.Add(-24 * time.Hour).Format(time.RFC3339), "qualityProfileId": 4}
+	}
+	var searched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("movieId")
+		var out any = map[string]any{}
+		switch r.URL.Path {
+		case "/api/v3/qualityprofile":
+			out = []map[string]any{{"id": 4, "cutoffFormatScore": 200}}
+		case "/api/v3/movie":
+			out = []map[string]any{movie(1, 77, "Heat", 1995), movie(2, 78, "Heat", 1986), movie(3, 79, "Ronin", 1998)}
+		case "/api/v3/moviefile":
+			out = []map[string]any{{"path": "/downloads/" + id + ".mkv", "customFormatScore": 100}}
+		case "/api/v3/release":
+			searched = append(searched, id)
+			out = []any{}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+	for _, c := range []struct {
+		name string
+		tmdb int
+	}{{"with a TMDB id", 77}, {"without a TMDB id", 0}} {
+		searched = nil
+		a := newTestApp(t)
+		a.Now = func() time.Time { return now }
+		a.Config.UpgradeWindow, a.Config.UpgradeMaxSearches = 14*24*time.Hour, 20
+		a.Config.UpgradeStateFile = filepath.Join(t.TempDir(), "upgrades.json")
+		a.Radarr = NewArr(srv.URL, "k")
+		a.Queue.Add(WatchEvent{Source: "plex", Type: "movie", Title: "Heat", Year: 1995, TmdbID: c.tmdb}, now)
+		a.UpgradeSearch()
+		sort.Strings(searched)
+		if got := strings.Join(searched, ","); got != "2,3" {
+			t.Errorf("queued %s: searched movies %s, want 2,3 (1 is waiting to be deleted)", c.name, got)
+		}
+	}
+}

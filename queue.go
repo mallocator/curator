@@ -172,22 +172,6 @@ func (q *Queue) Failed(it PendingItem) int {
 	return cur.Attempts
 }
 
-// MovieIDs returns the TMDB ids of the queued movies (watched, waiting to be deleted).
-func (q *Queue) MovieIDs() map[int]bool {
-	if q == nil {
-		return nil
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	ids := map[int]bool{}
-	for _, it := range q.items {
-		if it.Kind == "movie" && it.TmdbID != 0 {
-			ids[it.TmdbID] = true
-		}
-	}
-	return ids
-}
-
 func (q *Queue) Items() []PendingItem {
 	q.mu.Lock()
 	defer q.mu.Unlock()
