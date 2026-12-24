@@ -62,3 +62,30 @@ func TestNothingIsDeletableWithoutDeleteRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestProtectedRootProtectsEveryPath(t *testing.T) {
+	t.Setenv("PROTECTED_DIRS", "/")
+	a := &App{Config: mustLoadConfig(t)}
+	for _, p := range []string{"/", "/downloads", "/downloads/keep/a.mkv"} {
+		if a.deletable(p) == nil {
+			t.Errorf("%s should be refused", p)
+		}
+	}
+}
+
+// "/" contains every path, so as a delete root it would open deletions everywhere: it stops the start.
+func TestDeleteRootSlashNeverAllowsADeletion(t *testing.T) {
+	for _, value := range []string{"/", "/downloads,/"} {
+		t.Setenv("DELETE_ROOTS", value)
+		c, err := loadConfig()
+		if err == nil {
+			t.Errorf("%q: no error", value)
+		}
+		a := &App{Config: c}
+		for _, p := range []string{"/", "/etc/x", "/downloads/a.mkv"} {
+			if a.deletable(p) == nil {
+				t.Errorf("%q: %s should be refused", value, p)
+			}
+		}
+	}
+}

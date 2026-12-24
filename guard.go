@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -37,7 +36,8 @@ func (a *App) deletable(path string) error {
 	return fmt.Errorf("%s is outside %s, the only places curator deletes in", p, strings.Join(a.Config.DeleteRoots, ", "))
 }
 
+// within says whether p is dir or below it; "/" contains every absolute path.
 func within(p, dir string) bool {
 	dir = filepath.Clean(dir)
-	return p == dir || strings.HasPrefix(p, dir+string(os.PathSeparator))
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }

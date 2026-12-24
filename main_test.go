@@ -134,9 +134,27 @@ func TestDeleteRoots(t *testing.T) {
 			t.Errorf("%q: DeleteRoots = %v, want %v", value, got, want)
 		}
 	}
-	for _, value := range []string{",", " ", " , ,"} {
+	for _, value := range []string{",", " ", " , ,", "/", "//", "/downloads/..", "/downloads,/"} {
 		t.Setenv("DELETE_ROOTS", value)
 		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("DELETE_ROOTS=%q", value)) {
+			t.Errorf("%q: error %v, want one naming the setting", value, err)
+		}
+	}
+}
+
+// A value that can't protect anything would let curator delete where its owner forbade it; unset or empty means none.
+func TestProtectedDirs(t *testing.T) {
+	for value, want := range map[string][]string{
+		"": nil, "/": {"/"}, ",/media/a, /media/b/,": {"/media/a", "/media/b/"},
+	} {
+		t.Setenv("PROTECTED_DIRS", value)
+		if got := mustLoadConfig(t).ProtectedDirs; !slices.Equal(got, want) {
+			t.Errorf("%q: ProtectedDirs = %v, want %v", value, got, want)
+		}
+	}
+	for _, value := range []string{",", " ", "relative/x", "/media/a,relative/x"} {
+		t.Setenv("PROTECTED_DIRS", value)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("PROTECTED_DIRS=%q", value)) {
 			t.Errorf("%q: error %v, want one naming the setting", value, err)
 		}
 	}

@@ -245,7 +245,9 @@ then restarts in a loop until the value is fixed. An unset or empty setting uses
 - **`USER_FOLDERS` and `WATCHERS`**: `name=value` entries separated by commas. An entry without `=`, or with nothing
   before or after it (a folder of just `/` counts as nothing), stops the start; stray commas don't.
 - **`DELETE_ROOTS`**: one or more folders separated by commas. A value that names no folder, such as just `,` or a
-  space, stops the start; stray commas next to a folder don't.
+  space, stops the start; stray commas next to a folder don't. `/` stops it too: it would allow deletions everywhere.
+- **`PROTECTED_DIRS`**: absolute paths separated by commas; `/` protects everything. A value that names no folder, or
+  an entry that isn't an absolute path, stops the start; stray commas next to a folder don't.
 
 | Variable | Default | |
 |---|---|---|

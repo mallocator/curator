@@ -25,6 +25,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,7 +246,7 @@ func loop(interval time.Duration, fn func()) {
 // loadConfig reads the settings. The error names every number, duration and yes/no setting and every
 // USER_FOLDERS and WATCHERS entry that can't be read: a guessed value or dropped entry could delete more, or
 // sooner, than its owner wants.
-// A DELETE_ROOTS that names no folder is an error too.
+// A DELETE_ROOTS or PROTECTED_DIRS that names no usable folder is an error too.
 func loadConfig() (Config, error) {
 	var env settings
 	c := Config{
@@ -325,8 +326,8 @@ func loadConfig() (Config, error) {
 		ImportMinMBPerMin:   float64(env.getInt("IMPORT_MIN_MB_PER_MIN", 12)),
 		GroupStatsFile:      getEnv("GROUP_STATS_FILE", "/data/groups.json"),
 
-		DeleteRoots:   env.getFolders("DELETE_ROOTS", "/downloads"),
-		ProtectedDirs: splitList(getEnv("PROTECTED_DIRS", "")),
+		DeleteRoots:   env.getFolders("DELETE_ROOTS", "/downloads", notRoot, "one or more folders other than /"),
+		ProtectedDirs: env.getFolders("PROTECTED_DIRS", "", filepath.IsAbs, "one or more absolute paths such as /downloads/keep"),
 	}
 	if len(c.SearchDirs) == 0 {
 		c.SearchDirs = folderValues(c.UserFolders)
@@ -368,14 +369,23 @@ func (s *settings) getBool(key string, defaultValue bool) bool {
 	return readSetting(s, key, defaultValue, parseBool, "true or false")
 }
 
-// getFolders reads "/a,/b". A value that names no folder, such as ",", is an error.
-func (s *settings) getFolders(key, defaultValue string) []string {
+// getFolders reads "/a,/b". A value that names no folder, such as ",", or one that valid refuses is an error.
+func (s *settings) getFolders(key, defaultValue string, valid func(string) bool, want string) []string {
 	value := getEnv(key, defaultValue)
+	if value == "" {
+		return nil
+	}
 	folders := splitList(value)
-	if len(folders) == 0 {
-		s.errs = append(s.errs, fmt.Errorf("invalid setting %s=%q: use one or more folders, separated by commas", key, value))
+	if len(folders) == 0 || slices.ContainsFunc(folders, func(f string) bool { return !valid(f) }) {
+		s.errs = append(s.errs, fmt.Errorf("invalid setting %s=%q: use %s, separated by commas", key, value, want))
+		return nil
 	}
 	return folders
+}
+
+// notRoot refuses "/" as a DELETE_ROOTS folder: it contains every path, so curator could delete anywhere.
+func notRoot(folder string) bool {
+	return filepath.Clean(folder) != "/"
 }
 
 // getMap reads "a=x,b=y". Every entry needs a name and a value; a trailing "/" is cut from the value.
