@@ -99,6 +99,8 @@ func ramboPlex(t *testing.T) *httptest.Server {
 		switch r.URL.Path {
 		case "/library/sections":
 			w.Write([]byte(`{"MediaContainer":{"Directory":[{"key":"4","type":"movie","Location":[{"path":"/volume1/Video/Movies"}]}]}}`))
+		case "/library/sections/4/all":
+			w.Write([]byte(`{"MediaContainer":{"size":0}}`))
 		case "/library/sections/4/collections":
 			w.Write([]byte(`{"MediaContainer":{"Metadata":[{"ratingKey":"9","title":"Rambo Collection"},{"ratingKey":"8","title":"Other"}]}}`))
 		case "/library/collections/9/children":
@@ -225,14 +227,14 @@ func TestArchiveShowDir(t *testing.T) {
 	defer plex.Close()
 	a := newTestApp(t)
 	a.Plex = NewPlex(plex.URL, "/volume1/Video")
-	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 75417, Path: "Chappelle's Show"}, false); d != filepath.Join(root, "Chapelle's Show") {
-		t.Errorf("by TVDB id via Plex: %s", d)
+	if d, err := a.archiveShowDir(root, &SonarrSeries{TvdbID: 75417, Path: "Chappelle's Show"}, false); err != nil || d != filepath.Join(root, "Chapelle's Show") {
+		t.Errorf("by TVDB id via Plex: %s %v", d, err)
 	}
-	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "The IT Crowd"}, false); d != filepath.Join(root, "IT Crowd") {
-		t.Errorf("by name: %s", d)
+	if d, err := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "The IT Crowd"}, false); err != nil || d != filepath.Join(root, "IT Crowd") {
+		t.Errorf("by name: %s %v", d, err)
 	}
-	if d := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "Severance"}, false); d != filepath.Join(root, "Severance") {
-		t.Errorf("new show: %s", d)
+	if d, err := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "Severance"}, false); err != nil || d != filepath.Join(root, "Severance") {
+		t.Errorf("new show: %s %v", d, err)
 	}
 }
 

@@ -57,6 +57,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - **An episode that is playing** when it comes due waits until playback ends, like a movie (below), also while Plex
      or Jellyfin, if configured, doesn't answer that check. One that starts playing during the copy to the archive is
      deleted from the downloads later.
+   - **An episode to be archived by its Sonarr tag** also waits while Plex, if configured, can't list its library:
+     without the show's folder there it could end up in a second one. It is neither copied nor deleted, and the log
+     says `can't tell the show's folder in Plex`.
    - **Movies** (with `MOVIE_DELETE_USERS`, v2.18): a watched Radarr movie in one of these users' folders is deleted
      through Radarr after the grace period, files and all, with an import exclusion so nothing fetches it again (log
      `watched, not archived: deleted …`, `curator_actions_total{action="movie_deleted"}`). Kept: movies tagged
@@ -75,8 +78,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - **When it fails**: an item that can't be handled (e.g. the archive refuses the copy) is tried again every
      `CHECK_INTERVAL`, 24 times, then dropped from the queue and its file stays (log `giving up`,
      `curator_actions_total{action="cleanup_gave_up"}`). Checks while Sonarr, Radarr, Jellyfin or the archive importer
-     isn't answering (no connection, timeout, 5xx) don't count: the item waits until the app is back. A 500 to the
-     delete itself does count.
+     isn't answering (no connection, timeout, 5xx), or while Plex can't list its library, don't count: the item waits
+     until the app is back. A 500 to the delete itself does count.
 4. **Per-user folders**: Seerr tags each request with the requester (`2-alice`). With `USER_FOLDERS`
    (`2-alice=/downloads/alice,1-mallox=/downloads/ravi`; keys are Seerr's tag labels `<user id>-<name>`):
    - shows and movies carrying a mapped user's tag are moved through Sonarr/Radarr (`moveFiles=true`) into that user's
@@ -145,6 +148,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    fails, the next check tries again and keeps the copy already in the archive (same content, whatever its name)
    instead of adding a second one. A movie that is playing waits for a later check, also while Plex or Jellyfin, if
    configured, doesn't answer whether it is; one that starts playing during the copy is removed from Radarr later.
+   A movie also waits, neither copied nor deleted, while Plex, if configured, can't list its library: its name in a
+   numbered series and the merge in Jellyfin depend on it (log `can't tell its series in Plex` or `can't tell whether
+   Plex has it already`).
    Checked every `CHECK_INTERVAL`. A ♥ is matched to Radarr's movie by TMDB id. If Jellyfin has none for it, the file
    name counts, then title and year (a year only one side knows is ignored). If such a ♥ fits several movies, none of
    them is archived for it or deleted after watching: the log names the favourite (`could mean several movies in

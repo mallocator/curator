@@ -186,7 +186,8 @@ func TestArchiveShowDirSameName(t *testing.T) {
 				}
 			}
 			a := newTestApp(t)
-			if got := filepath.Base(a.archiveShowDir(root, &SonarrSeries{Path: "/tv/" + tc.folder, Year: tc.year}, tc.shared)); got != tc.want {
+			dir, err := a.archiveShowDir(root, &SonarrSeries{Path: "/tv/" + tc.folder, Year: tc.year}, tc.shared)
+			if got := filepath.Base(dir); err != nil || got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})

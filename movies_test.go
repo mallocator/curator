@@ -309,7 +309,7 @@ func TestArchivedCopyMatchesContentUnderAnyName(t *testing.T) {
 }
 
 // playerServer is a Jellyfin or Plex whose playing check answers what sessions returns; mallox's Jellyfin favourite is
-// "Her Film".
+// "Her Film". Plex's library is empty.
 func playerServer(t *testing.T, a *App, kind string, sessions func() (status int, playing string)) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -326,6 +326,8 @@ func playerServer(t *testing.T, a *App, kind string, sessions func() (status int
 			status, file := sessions()
 			w.WriteHeader(status)
 			fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"file":%q}]}]}]}}`, file)
+		case "/library/sections":
+			fmt.Fprint(w, `{"MediaContainer":{"size":0}}`)
 		default:
 			http.NotFound(w, r)
 		}

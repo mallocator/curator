@@ -257,8 +257,8 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 		show.Year = years[same[0]]
 	}
 	show.Shared = show.Shared || slices.ContainsFunc(years, func(y int) bool { return y != years[same[0]] })
-	return true, a.applyToFiles(it, show, action, func(f string) string {
-		return filepath.Join(a.Config.ArchiveDir, name, archiveEpisodeName(filepath.Base(f)))
+	return true, a.applyToFiles(it, show, action, func(f string) (string, error) {
+		return filepath.Join(a.Config.ArchiveDir, name, archiveEpisodeName(filepath.Base(f))), nil
 	})
 }
 
@@ -267,7 +267,7 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 // the last of the episode's videos, and without one a sample stays when archiving.
 // It returns errNotOwner if one stays because its owner hasn't watched it; the others are handled all the same.
 // A dry run logs what it would do and returns errDryRun, which keeps the item queued until DRY_RUN is off.
-func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) string) error {
+func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) (string, error)) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
 	if len(files) > 0 {
 		if err := a.waitWhilePlaying(it, files...); err != nil {
@@ -308,7 +308,10 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			}
 		}
 		if action == "archive" {
-			dst := archiveDst(f)
+			dst, err := archiveDst(f)
+			if err != nil {
+				return err
+			}
 			var extra []string
 			if i == len(files)-1 {
 				extra = samples

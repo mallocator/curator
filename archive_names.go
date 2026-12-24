@@ -211,12 +211,17 @@ func archiveStemTaken(dir, stem string) bool {
 
 // archiveShowDir is the show's folder in an archive root: the folder Plex already has for this TVDB id, else an
 // existing folder with the same normalised name and no other year, else the Sonarr folder name. With shared (Sonarr has
-// another show with this name) an existing folder must carry the show's year.
-func (a *App) archiveShowDir(root string, sr *SonarrSeries, shared bool) string {
+// another show with this name) an existing folder must carry the show's year. When Plex can't say, the error is an
+// errOutage: the episode waits, because a copy in a wrong folder is never corrected.
+func (a *App) archiveShowDir(root string, sr *SonarrSeries, shared bool) (string, error) {
 	if a.Plex != nil && sr.TvdbID > 0 {
-		if loc, err := a.Plex.ShowFolder(sr.TvdbID); err == nil && loc != "" {
+		loc, err := a.Plex.ShowFolder(sr.TvdbID)
+		if err != nil {
+			return "", outage(fmt.Errorf("can't tell the show's folder in Plex: %w", err))
+		}
+		if loc != "" {
 			if st, err := os.Stat(filepath.Join(root, filepath.Base(loc))); err == nil && st.IsDir() {
-				return filepath.Join(root, filepath.Base(loc))
+				return filepath.Join(root, filepath.Base(loc)), nil
 			}
 		}
 	}
@@ -235,7 +240,7 @@ func (a *App) archiveShowDir(root string, sr *SonarrSeries, shared bool) string 
 		}
 	}
 	if same := sameYear(year, years, shared); len(same) > 0 {
-		return filepath.Join(root, dirs[same[0]])
+		return filepath.Join(root, dirs[same[0]]), nil
 	}
-	return filepath.Join(root, sonarrFolder)
+	return filepath.Join(root, sonarrFolder), nil
 }

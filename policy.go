@@ -153,14 +153,15 @@ func (a *App) applyByNameElse(it PendingItem, show watchedShow, otherwise func()
 
 // episodeArchiveDst returns where a file of series goes in the archive: a flat show folder under ARCHIVE_DIR
 // (ANIME_ARCHIVE_DIR for anime), no quality suffix (archive_names.go). shared: Sonarr has another show with this name.
-func (a *App) episodeArchiveDst(series *SonarrSeries, shared bool) func(string) string {
+// Plex is asked for the folder only when a file is archived.
+func (a *App) episodeArchiveDst(series *SonarrSeries, shared bool) func(string) (string, error) {
 	archiveRoot := a.Config.ArchiveDir
 	if series.SeriesType == "anime" && a.Config.AnimeArchiveDir != "" {
 		archiveRoot = a.Config.AnimeArchiveDir
 	}
-	showDir := a.archiveShowDir(archiveRoot, series, shared)
-	return func(f string) string {
-		return filepath.Join(showDir, archiveEpisodeName(filepath.Base(f)))
+	return func(f string) (string, error) {
+		showDir, err := a.archiveShowDir(archiveRoot, series, shared)
+		return filepath.Join(showDir, archiveEpisodeName(filepath.Base(f))), err
 	}
 }
 
@@ -168,7 +169,7 @@ func (a *App) episodeArchiveDst(series *SonarrSeries, shared bool) func(string) 
 // qBittorrent RSS rule (before the show moved to Sonarr, or a show an import list added). ARCHIVE_SHOWS/DELETE_SHOWS
 // win; otherwise the tag of a show Sonarr monitors applies to the file found by name. Unmonitored shows (added by
 // an import list, tags never chosen) are left alone.
-func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *SonarrSeries, action string, archiveDst func(string) string) (bool, error) {
+func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *SonarrSeries, action string, archiveDst func(string) (string, error)) (bool, error) {
 	return a.applyByNameElse(it, show, func() (bool, error) {
 		if !series.Monitored {
 			log.Printf("%s: no file in Sonarr and %s isn't monitored, keeping", it, series.Title)
@@ -185,14 +186,17 @@ func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *S
 // (episodeIDs) are unmonitored before the delete: a monitored episode without a file is downloaded again. If a step
 // fails, the later ones wait for the next check, which starts over; an archive copy that is already there counts as done.
 // A file that is playing, or may be, waits the same way.
-func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpisodeFile, action string, archiveDst func(string) string) (bool, error) {
+func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpisodeFile, action string, archiveDst func(string) (string, error)) (bool, error) {
 	if err := a.waitWhilePlaying(it, file.Path); err != nil {
 		return false, err
 	}
 	counted := "episode_deleted"
 	if action == "archive" {
 		counted = "episode_archived" // once it is finished, not per try
-		dst := archiveDst(file.Path)
+		dst, err := archiveDst(file.Path)
+		if err != nil {
+			return false, err
+		}
 		if a.Config.DryRun {
 			log.Printf("[dry run] %s: would copy %s to %s, then delete it in Sonarr", it, file.Path, dst)
 			return false, errDryRun

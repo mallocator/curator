@@ -9,7 +9,8 @@ import (
 )
 
 // errOutage marks a failed request to an app that isn't answering: no connection, a timeout, an answer that breaks
-// off, or a 5xx. It says nothing about the queued item, so ProcessDue keeps the item without counting an attempt.
+// off, or a 5xx; also any failed lookup of a show's folder in Plex (archiveShowDir). It says nothing about the queued
+// item, so ProcessDue keeps the item without counting an attempt.
 var errOutage = errors.New("not answering")
 
 func outage(err error) error { return fmt.Errorf("%w: %w", errOutage, err) }

@@ -17,8 +17,8 @@ import (
 // (Video/Movies, one flat folder) under the archive name (archive_names.go: "<Title> (<Year>) [labels]", continuing
 // the owner's series numbering), then the movie is deleted in Radarr with its download files and an import
 // exclusion, so no list adds it again. A movie that is playing, or while Jellyfin or Plex doesn't say what it plays,
-// waits for a later run. A film that already has a version in the archive gets its versions merged in Jellyfin once
-// Jellyfin has scanned the new file.
+// waits for a later run, also while Plex can't list its library. A film that already has a version in the archive gets
+// its versions merged in Jellyfin once Jellyfin has scanned the new file.
 
 var subtitleExts = []string{".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt"}
 
@@ -89,13 +89,16 @@ func (a *App) archiveMark(m radarrMovie) (string, error) {
 
 // archiveStem is the archive name of a Radarr movie (archive_names.go). A movie file that is in the archive already,
 // because an earlier run copied it and then failed, keeps the name it has there. other reports that this is another
-// version of a film in the archive.
+// version of a film in the archive. When Plex can't list its library, that is an error: the name or other would be a
+// guess, and once the movie is archived nothing corrects it.
 func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 	title := cleanArchiveTitle(m.Title)
 	if a.Plex != nil && m.Collection != nil && m.Collection.Title != "" {
-		if films, err := a.Plex.CollectionFilms(m.Collection.Title); err != nil {
-			log.Printf("Archive: %s: plex collection lookup: %v", m.Title, err)
-		} else if len(films) > 0 {
+		films, err := a.Plex.CollectionFilms(m.Collection.Title)
+		if err != nil {
+			return "", false, fmt.Errorf("can't tell its series in Plex, trying again later: %w", err)
+		}
+		if len(films) > 0 {
 			all, err := a.collectionFilms(m.Collection.TmdbID)
 			if err != nil {
 				log.Printf("Archive: %s: radarr collection lookup: %v", m.Title, err)
@@ -121,7 +124,14 @@ func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 	case archiveStemTaken(a.Config.MovieArchiveDir, stem):
 		return archiveMovieStem(title, m.Year, append(labels, resolutionLabel(m.MovieFile.Quality.Quality.Resolution))), true, nil
 	}
-	return stem, a.Plex != nil && a.ownedInPlex(m.TmdbID), nil
+	if a.Plex == nil {
+		return stem, false, nil
+	}
+	owned, err := a.Plex.CollectionMovies()
+	if err != nil {
+		return "", false, fmt.Errorf("can't tell whether Plex has it already, trying again later: %w", err)
+	}
+	return stem, owned[m.TmdbID], nil
 }
 
 // collectionFilms returns every film of a TMDB collection, also those Radarr doesn't have.
@@ -189,11 +199,6 @@ func sameFileContent(a, b string) (bool, error) {
 	}
 	defer right.Close()
 	return sameContent(left, right)
-}
-
-func (a *App) ownedInPlex(tmdbID int) bool {
-	owned, err := a.Plex.CollectionMovies()
-	return err == nil && owned[tmdbID]
 }
 
 // pendingMerge is an archived movie file with another version in the archive, to be merged in Jellyfin.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -341,4 +342,159 @@ func TestArrErrorsThatAreOutages(t *testing.T) {
 			t.Fatalf("error %v, want an outage", err)
 		}
 	})
+}
+
+// plexLibrary is a Plex that plays nothing and has the show with TVDB id 73871 in "Futurama Complete", the collection
+// "Mission: Impossible Collection" up to film 7, and the film with TMDB id 949. Requests whose path starts with *broken get
+// a 500; asked counts the library requests.
+func plexLibrary(t *testing.T, a *App, broken *string) (asked *int) {
+	t.Helper()
+	answers := map[string]string{
+		"/status/sessions": `{"MediaContainer":{"size":0}}`,
+		"/library/sections": `{"MediaContainer":{"Directory":[{"key":"6","type":"show","Location":[{"path":"/data/Series"}]},
+			{"key":"4","type":"movie","Location":[{"path":"/data/Movies"}]}]}}`,
+		"/library/sections/6/all":         `{"MediaContainer":{"Metadata":[{"ratingKey":"5","Guid":[{"id":"tvdb://73871"}]}]}}`,
+		"/library/metadata/5":             `{"MediaContainer":{"Metadata":[{"Location":[{"path":"/data/Series/Futurama Complete"}]}]}}`,
+		"/library/sections/4/all":         `{"MediaContainer":{"Metadata":[{"Guid":[{"id":"tmdb://949"}]}]}}`,
+		"/library/sections/4/collections": `{"MediaContainer":{"Metadata":[{"ratingKey":"9","title":"Mission: Impossible Collection"}]}}`,
+		"/library/collections/9/children": `{"MediaContainer":{"Metadata":[{"year":2023,"Media":[{"Part":[{"file":"/data/Movies/Mission Impossible 7 - Dead Reckoning (2023).mkv"}]}]}]}}`,
+	}
+	asked = new(int)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/library/") {
+			*asked++
+		}
+		body, ok := answers[r.URL.Path]
+		switch {
+		case *broken != "" && strings.HasPrefix(r.URL.Path, *broken):
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case !ok:
+			http.NotFound(w, r)
+		default:
+			fmt.Fprint(w, body)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a.Plex = NewPlex(srv.URL, "/data")
+	return asked
+}
+
+// An episode's folder in the archive is the one Plex has: while Plex can't say, the episode waits, without using up
+// its attempts, whether Sonarr knows its file or it is found by name.
+func TestEpisodeWaitsForPlexFolder(t *testing.T) {
+	for _, byName := range []bool{false, true} {
+		t.Run(fmt.Sprintf("found by name %v", byName), func(t *testing.T) {
+			a, fs := appWithSonarr(t)
+			fs.series[1]["tvdbId"] = 73871
+			path := fs.files[21].Path
+			if byName {
+				fs.episodes[2] = nil
+				a.Config.SearchDirs = []string{filepath.Dir(path)}
+			}
+			if err := os.MkdirAll(filepath.Join(a.Config.ArchiveDir, "Futurama Complete"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			broken, before, logs := "/library/", counterValue(gaveUpSeries), captureLog(t)
+			plexLibrary(t, a, &broken)
+			watch(a, "Futurama", 11, 10, 25*time.Hour)
+			checkOften(a)
+			wantStillQueued(t, a, before)
+			if got := filesBelow(t, a.Config.ArchiveDir); len(got) != 0 {
+				t.Fatalf("copied %v without knowing the folder", got)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("source: %v", err)
+			}
+			if !strings.Contains(logs.String(), "folder in Plex") {
+				t.Errorf("the log doesn't say why it waits:\n%s", logs)
+			}
+
+			broken = ""
+			a.ProcessDue()
+			if _, err := os.Stat(filepath.Join(a.Config.ArchiveDir, "Futurama Complete", filepath.Base(path))); err != nil {
+				t.Errorf("archive: %v", err)
+			}
+			if _, err := os.Stat(path); err == nil || len(a.Queue.Items()) != 0 {
+				t.Errorf("source still there (%v) or queue not empty: %+v", err, a.Queue.Items())
+			}
+		})
+	}
+}
+
+// A show Plex answers about but doesn't have goes to Sonarr's folder name.
+func TestEpisodeOfShowNotInPlex(t *testing.T) {
+	a, fs := appWithSonarr(t)
+	fs.series[1]["tvdbId"] = 1
+	broken := ""
+	plexLibrary(t, a, &broken)
+	watch(a, "Futurama", 11, 10, 25*time.Hour)
+	a.ProcessDue()
+	if _, err := os.Stat(filepath.Join(a.Config.ArchiveDir, "Futurama", "Futurama - S11E10.mkv")); err != nil || len(fs.deleted) != 1 {
+		t.Errorf("archive: %v, deleted %v", err, fs.deleted)
+	}
+}
+
+func TestDeletedEpisodeNeedsNoPlexFolder(t *testing.T) {
+	a, fs := appWithSonarr(t)
+	fs.series[0]["tvdbId"] = 71663
+	broken := "/library/"
+	asked := plexLibrary(t, a, &broken)
+	watch(a, "The Simpsons", 38, 2, 25*time.Hour)
+	a.ProcessDue()
+	if len(fs.deleted) != 1 || len(a.Queue.Items()) != 0 || *asked != 0 {
+		t.Errorf("deleted %v, queue %+v, %d library requests", fs.deleted, a.Queue.Items(), *asked)
+	}
+}
+
+// A movie waits while Plex can't list its collection (the name) or its films (whether to merge versions in Jellyfin).
+func TestMovieWaitsForPlexLibrary(t *testing.T) {
+	const mission = "Mission: Impossible - The Final Reckoning"
+	for _, tc := range []struct {
+		name, broken, title, collection string
+		year, tmdb                      int
+		want                            string
+		merge                           bool
+	}{
+		{"collection", "/library/sections/4/collections", mission, "Mission: Impossible Collection", 2025, 575265,
+			"Mission Impossible 8 - The Final Reckoning (2025).mkv", false},
+		{"owned films", "/library/sections/4/all", "Heat", "", 1995, 949, "Heat (1995).mkv", true},
+		{"nothing fails, collection not in Plex", "", "Dune", "Dune Collection", 2021, 438631, "Dune (2021).mkv", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			a.Config.MovieArchiveDir = t.TempDir()
+			movie := f.movies[1] // tagged for the archive
+			movie["title"], movie["year"], movie["tmdbId"] = tc.title, tc.year, tc.tmdb
+			movie["collection"] = map[string]any{"title": tc.collection}
+			for i, year := range []int{1996, 2000, 2006, 2011, 2015, 2018, 2023} {
+				f.collection = append(f.collection, collectionFilm{TmdbID: i + 1, Year: year})
+			}
+			f.collection = append(f.collection, collectionFilm{TmdbID: tc.tmdb, Year: tc.year})
+			broken, logs := tc.broken, captureLog(t)
+			plexLibrary(t, a, &broken)
+			if broken != "" {
+				a.ArchiveMovies()
+				wantArchive(t, a)
+				if f.deletedIDs() != "" {
+					t.Fatalf("removed %q from Radarr", f.deletedIDs())
+				}
+				if !strings.Contains(logs.String(), "trying again later") {
+					t.Errorf("the log doesn't say that it waits:\n%s", logs)
+				}
+				broken = ""
+			}
+			a.ArchiveMovies()
+			wantArchive(t, a, tc.want+"=movie")
+			if f.deletedIDs() != "2" {
+				t.Errorf("removed %q from Radarr, want 2", f.deletedIDs())
+			}
+			var merges []string
+			for name := range a.mergeLog().items {
+				merges = append(merges, name)
+			}
+			if slices.Contains(merges, tc.want) != tc.merge {
+				t.Errorf("pending merges %v, want this film there: %v", merges, tc.merge)
+			}
+		})
+	}
 }

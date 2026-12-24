@@ -17,9 +17,10 @@ import (
 
 // fakeRadarrMovies serves a small Radarr: tags, the movie list, and movie deletion.
 type fakeRadarrMovies struct {
-	mu      sync.Mutex
-	movies  []map[string]any
-	deleted []string // movie ids
+	mu         sync.Mutex
+	movies     []map[string]any
+	deleted    []string         // movie ids
+	collection []collectionFilm // what Radarr lists for any collection
 }
 
 func movieApp(t *testing.T) (*App, *fakeRadarrMovies, string) {
@@ -49,6 +50,8 @@ func movieApp(t *testing.T) (*App, *fakeRadarrMovies, string) {
 			json.NewEncoder(w).Encode([]SonarrTag{{ID: 1, Label: "1-mallox"}, {ID: 2, Label: "2-alice"}, {ID: 9, Label: "archive"}})
 		case r.URL.Path == "/api/v3/movie" && r.Method == http.MethodGet:
 			json.NewEncoder(w).Encode(f.movies)
+		case r.URL.Path == "/api/v3/collection":
+			json.NewEncoder(w).Encode([]map[string]any{{"movies": f.collection}})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/movie/") && r.Method == http.MethodDelete:
 			if r.URL.Query().Get("deleteFiles") != "true" || r.URL.Query().Get("addImportExclusion") != "true" {
 				t.Errorf("delete query %s", r.URL.RawQuery)
