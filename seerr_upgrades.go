@@ -437,8 +437,7 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	if len(better) == 0 {
 		log.Printf("Seerr upgrades: %s: nothing better than %s among %d releases", rec.Title, describeHave(best, haveAny), len(rs))
 		if !rec.Told {
-			a.seerrComment(is.ID, fmt.Sprintf("Looking for a better version of %s than the current one (%s): nothing better is available right now. I'll look again every day%s.", rec.Title, describeHave(best, haveAny), a.upgradeLimit("for")))
-			rec.Told = true
+			rec.Told = a.seerrComment(is.ID, fmt.Sprintf("Looking for a better version of %s than the current one (%s): nothing better is available right now. I'll look again every day%s.", rec.Title, describeHave(best, haveAny), a.upgradeLimit("for")))
 		}
 		return
 	}

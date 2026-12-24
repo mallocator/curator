@@ -304,6 +304,26 @@ func TestSeerrUpgradeCommentNamesDays(t *testing.T) {
 	}
 }
 
+// A refused first comment is posted by the next daily search, and only once.
+func TestSeerrUpgradeRetriesFirstComment(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	env.fail = map[string]int{"POST /api/v1/issue/5/comment": http.StatusInternalServerError}
+	a.SeerrUpgrades()
+	env.fail = nil
+	for day, want := range []int{0, 1, 1} { // day 0: the search isn't repeated for the comment
+		a.SeerrUpgrades()
+		if len(env.comments) != want {
+			t.Fatalf("day %d: comments %q, want %d", day, env.comments, want)
+		}
+		*now = now.Add(24 * time.Hour)
+	}
+	if !strings.Contains(env.comments[0], "nothing better is available") {
+		t.Errorf("comments %q", env.comments)
+	}
+}
+
 func TestSeerrUpgradeIssueClosedByHand(t *testing.T) {
 	env, srv := newFakeUpgradeEnv(t)
 	a, _ := newUpgradeApp(t, srv.URL)
