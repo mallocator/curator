@@ -342,7 +342,8 @@ func requestArchiveCopy(socket, src, dst string, size int64) error {
 	return nil
 }
 
-func runArchiveImporter() error {
+// runArchiveImporter serves copy requests until ctx ends; main never ends it, the tests do.
+func runArchiveImporter(ctx context.Context) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
@@ -374,7 +375,7 @@ func runArchiveImporter() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socket)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "unix", socket)
 	if err != nil {
 		return err
 	}
@@ -383,6 +384,8 @@ func runArchiveImporter() error {
 		return err
 	}
 	server := &http.Server{Handler: archiveImportHandler(a), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 45 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	stop := context.AfterFunc(ctx, func() { server.Close() })
+	defer stop()
 	return server.Serve(listener)
 }
 

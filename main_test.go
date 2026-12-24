@@ -68,7 +68,7 @@ func TestUnreadableSettingsStopTheStart(t *testing.T) {
 	t.Setenv("GRACE_PERIOD", "7d")
 	t.Setenv("SWEEP_MAX_REMOVE", "five")
 	_, err := loadConfig()
-	for name, err := range map[string]error{"service": err, "archive importer": runArchiveImporter()} {
+	for name, err := range map[string]error{"service": err, "archive importer": runArchiveImporter(t.Context())} {
 		if err == nil {
 			t.Errorf("%s: no error", name)
 			continue

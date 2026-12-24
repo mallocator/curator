@@ -130,7 +130,7 @@ func main() {
 			}
 			os.Exit(healthcheck(port))
 		case "archive-importer":
-			if err := runArchiveImporter(); err != nil {
+			if err := runArchiveImporter(context.Background()); err != nil {
 				log.Fatal(err)
 			}
 			return
