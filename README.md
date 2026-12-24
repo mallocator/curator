@@ -84,7 +84,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      means `2-alex` only while no other key has that name, otherwise it means nobody and the files stay;
    - those in the archive folders or `PROTECTED_DIRS` are never moved, whatever their tag;
    - shows and movies without a user tag that sit in a user's folder (added or imported directly) get that user's
-     tag, so everything ends up tagged by owner.
+     tag, so everything ends up tagged by owner. One with the tag of a user who has no key keeps only that tag and
+     stays where it is until that user gets a key.
    - one user's folder may lie inside another's (`1-mallox=/downloads,2-alice=/downloads/alice`): the innermost folder
      that contains a file decides whose it is, for deleting after watching too. If two users have the same folder, the
      first key in alphabetical order owns its files.

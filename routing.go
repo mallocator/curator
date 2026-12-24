@@ -17,6 +17,7 @@ import (
 //   - An item with a mapped user tag outside that user's folder is moved there, unless it is in the archive (guard.go).
 //   - An item without a user tag inside a user's folder (added or imported directly in Sonarr/Radarr) gets that
 //     user's tag, so every item ends up tagged by owner. The tag label is the USER_FOLDERS key.
+//   - An item with only an unmapped user's tag stays as it is.
 // Everything else is left alone.
 
 var userTagLabel = regexp.MustCompile(`^(\d+)\s?-\s?(.+)$`)
@@ -126,7 +127,9 @@ func (a *App) routeArr(c *Arr, kind, subdir string) error {
 		}
 		user, base := a.userBase(labels)
 		if user == "" {
-			a.tagByFolder(c, kind, subdir, it, tags)
+			if !slices.ContainsFunc(labels, userTagLabel.MatchString) {
+				a.tagByFolder(c, kind, subdir, it, tags)
+			}
 			continue
 		}
 		root := filepath.Join(base, subdir)
@@ -155,7 +158,7 @@ func (a *App) routeArr(c *Arr, kind, subdir string) error {
 	return nil
 }
 
-// tagByFolder gives an untagged item in a user's folder that user's tag (creating the tag if needed).
+// tagByFolder gives an item without a user tag in a user's folder that user's tag (creating the tag if needed).
 func (a *App) tagByFolder(c *Arr, kind, subdir string, it map[string]any, tags map[int]string) {
 	path, _ := it["path"].(string)
 	title, _ := it["title"].(string)

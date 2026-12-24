@@ -201,6 +201,35 @@ func TestRouteTagsUntaggedItemsByFolder(t *testing.T) {
 	}
 }
 
+// An item requested by a user without a folder stays as it is in another user's folder, and moves once they have one.
+func TestRouteLeavesItemsOfUnmappedUsersAlone(t *testing.T) {
+	for _, tc := range []struct{ kind, subdir string }{{"series", "tv"}, {"movie", "movies"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			a := routeApp(t)
+			a.Config.UserFolders = map[string]string{"2-alice": "/downloads/alice", "1-mallox": "/downloads/ravi"}
+			f, srv := newFakeArr(t, tc.kind, []map[string]any{
+				{"id": 14, "title": "Guest", "path": "/downloads/ravi/" + tc.subdir + "/Guest", "tags": []int{1, 5}},
+			})
+			f.moves = true
+			if tc.kind == "series" {
+				a.Sonarr = NewSonarr(srv.URL, "k")
+			} else {
+				a.Radarr = NewArr(srv.URL, "k")
+			}
+			a.Route()
+			if len(f.puts) != 0 {
+				t.Fatalf("the guest has no folder, puts %v", f.puts)
+			}
+			a.Config.UserFolders["7-guest"] = "/downloads/guest"
+			a.Route()
+			moved := f.puts["/api/v3/"+tc.kind+"/14?moveFiles=true"]
+			if len(f.puts) != 1 || moved["path"] != "/downloads/guest/"+tc.subdir+"/Guest" || fmt.Sprint(moved["tags"]) != "[1 5]" {
+				t.Fatalf("should move to the guest's folder, puts %v", f.puts)
+			}
+		})
+	}
+}
+
 func TestRouteCreatesMissingUserTag(t *testing.T) {
 	a := routeApp(t)
 	a.Config.UserFolders = map[string]string{"2-alice": "/downloads/alice", "1-mallox": "/downloads/ravi"}
