@@ -69,11 +69,18 @@ func TestLabels(t *testing.T) {
 	if l := languageLabel([]string{"German", "English"}, "Italian"); l != "" {
 		t.Errorf("English audio gets no label: %q", l)
 	}
-	if e := editionLabel("Extended Edition"); e != "Extended" {
-		t.Errorf("edition %q", e)
-	}
-	if e := editionLabel("Directors Cut"); e != "Director's Cut" {
-		t.Errorf("edition %q", e)
+	for in, want := range map[string]string{
+		"Extended Edition": "Extended",
+		"Directors Cut":    "Director's Cut",
+		"Unrated":          "Unrated",
+		"Remastered":       "Remastered",
+		" IMAX ":           "IMAX",
+		"IMAX/Open: Matte": "IMAX-Open - Matte",
+		"?":                "",
+	} {
+		if got := editionLabel(in); got != want {
+			t.Errorf("edition %q: got %q, want %q", in, got, want)
+		}
 	}
 	if s := archiveMovieStem("Heat", 1995, []string{"", "Deutsch"}); s != "Heat (1995) [Deutsch]" {
 		t.Errorf("stem %q", s)
@@ -96,6 +103,23 @@ func TestArchiveStemAddsQualityForAnotherVersion(t *testing.T) {
 	if stem, other, err := a.archiveStem(m); stem != "Ronin (1995)" || other || err != nil {
 		t.Fatalf("got %q other=%v err=%v", stem, other, err)
 	}
+}
+
+func TestEditionWithSlashStaysInArchiveFolder(t *testing.T) {
+	a := newTestApp(t)
+	a.Config.MovieArchiveDir = t.TempDir()
+	var m radarrMovie
+	json.Unmarshal([]byte(`{"title":"Heat","year":1995,"movieFile":{"edition":"IMAX/Open: Matte"}}`), &m)
+	m.MovieFile.Path = filepath.Join(t.TempDir(), "Heat.mkv")
+	writeTestFile(t, m.MovieFile.Path, "movie")
+	stem, _, err := a.archiveStem(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyToArchive([]string{m.MovieFile.Path}, filepath.Join(a.Config.MovieArchiveDir, stem)); err != nil {
+		t.Fatal(err)
+	}
+	wantArchive(t, a, "Heat (1995) [IMAX-Open - Matte].mkv=movie")
 }
 
 func TestArchiveShowDir(t *testing.T) {

@@ -33,13 +33,14 @@ func archiveEpisodeName(base string) string {
 	return sonarrQualityRe.ReplaceAllString(strings.TrimSuffix(base, ext), "") + ext
 }
 
-// cleanArchiveTitle makes a title safe for SMB/Windows clients, with Radarr-like colon handling.
+// cleanArchiveTitle makes a title or edition safe for SMB/Windows clients, with Radarr-like colon handling.
 func cleanArchiveTitle(t string) string {
 	t = strings.NewReplacer("Mission: Impossible", "Mission Impossible", " or: ", " or ", ": ", " - ", ":", "-", "/", "-", `\`, "-",
 		"?", "", "*", "", `"`, "'", "<", "", ">", "", "|", "").Replace(t)
 	return strings.TrimRight(strings.Join(strings.Fields(t), " "), ".")
 }
 
+// editionLabel is the archive label of a Radarr edition; one outside the vocabulary keeps its own name.
 func editionLabel(e string) string {
 	l := strings.ToLower(strings.TrimSpace(e))
 	switch {
@@ -54,7 +55,7 @@ func editionLabel(e string) string {
 	case strings.HasPrefix(l, "remastered"):
 		return "Remastered"
 	}
-	return strings.TrimSpace(e)
+	return cleanArchiveTitle(e)
 }
 
 // languageLabel names the audio language when the file has neither English nor the film's original language.
