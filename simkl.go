@@ -241,6 +241,13 @@ func (s *Seerr) MovieAvailable(tmdb int) (bool, string, int, error) {
 	return m.MediaInfo != nil && m.MediaInfo.Status == 5, m.Title, year, nil // 5 = AVAILABLE
 }
 
+// CheckTMDB returns an error when Seerr can't get an answer from TMDB. It asks for the trending titles: Seerr answers
+// 500 when that fails and caches them for only 5 minutes. Without a page it would send TMDB "NaN".
+func (s *Seerr) CheckTMDB() error {
+	_, err := s.do("GET", "/api/v1/discover/trending?page=1", nil, nil)
+	return err
+}
+
 func (s *Seerr) Unblock(k mediaKey) error {
 	_, err := s.do("DELETE", fmt.Sprintf("/api/v1/blocklist/%d?mediaType=%s", k.TMDB, k.Type), nil, nil)
 	return err
@@ -418,7 +425,7 @@ func (a *App) ownedMovies(want map[mediaKey]bool) (haveCopy map[int]bool, wanted
 		}
 	}
 	// Seerr answers 500 when its TMDB lookup of a title fails, also for a title TMDB no longer has. That is only an
-	// outage when no title gets an answer.
+	// outage when no title gets an answer and Seerr can't get anything else from TMDB either.
 	var lookupErr error
 	failed, answered, down := 0, false, false
 	for k := range want {
@@ -441,7 +448,7 @@ func (a *App) ownedMovies(want map[mediaKey]bool) (haveCopy map[int]bool, wanted
 	}
 	if failed > 0 {
 		lookupErr = fmt.Errorf("%d of %d movie lookups failed, one of them: %w", failed, len(want), lookupErr)
-		if answered && !down {
+		if !down && (answered || a.Seerr.CheckTMDB() == nil) {
 			log.Printf("Simkl: skipped titles Seerr can't look up: %v", lookupErr)
 			lookupErr = nil
 		}

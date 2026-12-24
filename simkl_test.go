@@ -102,6 +102,8 @@ func newFakeServices(t *testing.T) (*fakeServices, *httptest.Server) {
 			k := r.URL.Query().Get("mediaType") + ":" + strings.TrimPrefix(p, "/api/v1/blocklist/")
 			f.deleted = append(f.deleted, k)
 			delete(f.blocklist, k)
+		case p == "/api/v1/discover/trending":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
 		case strings.HasPrefix(p, "/api/v1/movie/"):
 			status := 0
 			if p == "/api/v1/movie/105" {
@@ -458,7 +460,8 @@ func TestSimklSyncWhenOwnedMoviesCantBeLookedUp(t *testing.T) {
 		}, false, 1, "plex GET"},
 		"Seerr down for all":      {seerrStatus(503, "/api/v1/movie/"), false, 0, "seerr GET"},
 		"Seerr down for some":     {seerrStatus(503, "/api/v1/movie/104", "/api/v1/movie/106"), false, 1, "seerr GET"},
-		"Seerr can't look up any": {seerrStatus(500, "/api/v1/movie/"), false, 0, "seerr GET"},
+		"Seerr can't reach TMDB":  {seerrStatus(500, "/api/v1/movie/", "/api/v1/discover/trending"), false, 0, "seerr GET"},
+		"Seerr can't look up any": {seerrStatus(500, "/api/v1/movie/"), true, 0, "seerr GET"},
 		"Seerr can't look up one": {seerrStatus(500, "/api/v1/movie/106"), true, 1, "seerr GET"},
 		"Seerr doesn't know one":  {seerrStatus(404, "/api/v1/movie/106"), true, 1, ""},
 	} {
