@@ -252,8 +252,8 @@ func (s *Seerr) Unblock(k mediaKey) error {
 }
 
 // SimklSync applies the Simkl lists to Seerr's blocklist and Radarr (see the comment at the top). It returns false
-// if the sync or its collection rule couldn't run in full (e.g. a service still starting), so the caller retries soon
-// instead of a full interval later.
+// if the blocklist changes or the collection rule couldn't run in full (e.g. a service still starting), so the caller
+// retries soon instead of a full interval later.
 func (a *App) SimklSync() bool {
 	if a.Simkl == nil || a.Seerr == nil {
 		return true
@@ -274,7 +274,10 @@ func (a *App) SimklSync() bool {
 		log.Printf("Simkl: %v (retrying soon)", err)
 		return false
 	}
-	added, removed := a.syncSeerrBlocklist(lists, current, managed)
+	added, removed, unanswered := a.syncSeerrBlocklist(lists, current, managed)
+	if unanswered > 0 {
+		log.Printf("Simkl: blocklist incomplete: %d changes failed (retrying soon)", unanswered)
+	}
 	excluded, unmonitored, ruleErr := a.applyCollectionRule(lists.want, radarrMovies)
 	if ruleErr != nil {
 		log.Printf("Simkl: collection rule incomplete: %v (retrying soon)", ruleErr)
@@ -282,7 +285,7 @@ func (a *App) SimklSync() bool {
 	if added+removed+unmonitored+excluded > 0 || a.Config.Debug {
 		log.Printf("Simkl: %d titles to hide; blocklisted %d, unblocked %d, excluded %d, unmonitored %d", len(lists.hide), added, removed, excluded, unmonitored)
 	}
-	return ruleErr == nil
+	return unanswered == 0 && ruleErr == nil
 }
 
 // simklLists is what the Simkl lists ask for: titles to hide (with their names), wanted movies, and titles that must
@@ -338,8 +341,9 @@ func sortSimklItems(all *simklAll) simklLists {
 }
 
 // syncSeerrBlocklist blocklists the titles to hide that Sonarr/Radarr don't manage and takes requestable titles off
-// the blocklist. It returns how many it added and removed.
-func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]bool) (added, removed int) {
+// the blocklist. It returns how many it added and removed, and how many changes failed because Seerr had an error or
+// didn't answer. Titles Seerr refuses (4xx) aren't in that count: a retry soon would be refused again.
+func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]bool) (added, removed, unanswered int) {
 	for k, title := range l.hide {
 		if current[k] || managed[k] {
 			continue
@@ -350,6 +354,9 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 		}
 		if err := a.Seerr.Block(k, title); err != nil {
 			log.Printf("Simkl: blocklist %q: %v", title, err)
+			if !isRefusal(err) {
+				unanswered++
+			}
 			continue
 		}
 		added++
@@ -364,11 +371,14 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 		}
 		if err := a.Seerr.Unblock(k); err != nil {
 			log.Printf("Simkl: unblock %s %d: %v", k.Type, k.TMDB, err)
+			if !isRefusal(err) {
+				unanswered++
+			}
 			continue
 		}
 		removed++
 	}
-	return added, removed
+	return added, removed, unanswered
 }
 
 // applyCollectionRule excludes and unmonitors movies already in the collection, once per movie. It returns how many

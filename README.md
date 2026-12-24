@@ -102,6 +102,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      Simkl lists anime seasons as separate titles that can share one TMDB ID: such a show is blocked only when all its
      listed seasons are dropped. Anime films neither block nor unblock anything, because Simkl gives some the film's
      TMDB ID and others the parent show's.
+   - When Seerr doesn't answer a blocklist change or answers with an error of its own (5xx), the sync handles the other
+     titles and the collection rule, and tries again 10 minutes later. A title Seerr refuses (4xx) waits for the next
+     regular sync.
    - The collection is Plex's movie sections below `PLEX_COLLECTION_ROOT` (Plex matches the curated library far
      better than Jellyfin) plus whatever Seerr reports as available.
    - A cinema watch does not unmonitor a wanted movie: watched history is independent of requests.

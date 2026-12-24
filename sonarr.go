@@ -100,6 +100,12 @@ func hasStatus(err error, code int) bool {
 // isNotFound reports whether they answered 404: the item is gone.
 func isNotFound(err error) bool { return hasStatus(err, http.StatusNotFound) }
 
+// isRefusal reports whether they answered 4xx: the app works but won't do this one thing.
+func isRefusal(err error) bool {
+	var status *arrStatusError
+	return errors.As(err, &status) && status.Code/100 == 4
+}
+
 func (s *Arr) do(method, path string, body any, out any) error {
 	var rd io.Reader
 	if body != nil {

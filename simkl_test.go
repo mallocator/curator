@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -332,19 +334,28 @@ func TestRuleMemorySeedsFromRadarr(t *testing.T) {
 	}
 }
 
-// failRadarr puts a proxy in front of Radarr that answers 503 to the requests fails picks.
-func failRadarr(t *testing.T, a *App, fails func(*http.Request) bool) {
+// failingProxy puts a proxy in front of a service that answers code to the requests fails picks, or breaks off the
+// connection when code is 0. It returns the proxy's URL.
+func failingProxy(t *testing.T, service string, code int, fails func(*http.Request) bool) string {
 	t.Helper()
-	services := a.Radarr.BaseURL
-	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fails(r) {
-			w.WriteHeader(http.StatusServiceUnavailable)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !fails(r) {
+			http.Redirect(w, r, service+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 			return
 		}
-		http.Redirect(w, r, services+r.URL.Path, http.StatusTemporaryRedirect)
+		if code == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(code)
 	}))
-	t.Cleanup(radarr.Close)
-	a.Radarr = NewArr(radarr.URL, "k")
+	t.Cleanup(proxy.Close)
+	return proxy.URL
+}
+
+// failRadarr makes Radarr answer 503 to the requests fails picks.
+func failRadarr(t *testing.T, a *App, fails func(*http.Request) bool) {
+	t.Helper()
+	a.Radarr = NewArr(failingProxy(t, a.Radarr.BaseURL, http.StatusServiceUnavailable, fails), "k")
 }
 
 // blockSave makes saving the memory file fail, also as root: a directory is where its temp file goes.
@@ -431,18 +442,10 @@ func TestSimklCollectionRuleSkippedWithoutItsRecords(t *testing.T) {
 func TestSimklSyncWhenOwnedMoviesCantBeLookedUp(t *testing.T) {
 	seerrStatus := func(code int, paths ...string) func(*testing.T, *App) {
 		return func(t *testing.T, a *App) {
-			services := a.Seerr.BaseURL
-			seerr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for _, p := range paths {
-					if strings.HasPrefix(r.URL.Path, p) {
-						w.WriteHeader(code)
-						return
-					}
-				}
-				http.Redirect(w, r, services+r.URL.RequestURI(), http.StatusTemporaryRedirect)
-			}))
-			t.Cleanup(seerr.Close)
-			a.Seerr = NewSeerr(seerr.URL, "k", 1)
+			seerr := failingProxy(t, a.Seerr.BaseURL, code, func(r *http.Request) bool {
+				return slices.ContainsFunc(paths, func(p string) bool { return strings.HasPrefix(r.URL.Path, p) })
+			})
+			a.Seerr = NewSeerr(seerr, "k", 1)
 		}
 	}
 	for name, tc := range map[string]struct {
@@ -477,6 +480,50 @@ func TestSimklSyncWhenOwnedMoviesCantBeLookedUp(t *testing.T) {
 			}
 			if tc.logged != "" && strings.Count(logs.String(), tc.logged) != 1 {
 				t.Errorf("want one log line with %q: %s", tc.logged, logs.String())
+			}
+		})
+	}
+}
+
+// Seerr answers the reads but not one of the blocklist changes: the dropped movie 102, or the completed movie 101.
+func TestSimklSyncWhenSeerrRefusesABlocklistChange(t *testing.T) {
+	block := func(r *http.Request) bool {
+		body, _ := io.ReadAll(r.Body)
+		return r.Method == http.MethodPost && strings.Contains(string(body), `"tmdbId":102`)
+	}
+	unblock := func(r *http.Request) bool {
+		return r.Method == http.MethodDelete && r.URL.Path == "/api/v1/blocklist/101"
+	}
+	for name, tc := range map[string]struct {
+		fails func(*http.Request) bool
+		code  int  // 0: no answer
+		done  bool // SimklSync's answer; false: retry soon
+	}{
+		"block, Seerr down":      {block, 503, false},
+		"block, Seerr error":     {block, 500, false},
+		"block, no answer":       {block, 0, false},
+		"block, title refused":   {block, 409, true},
+		"unblock, Seerr down":    {unblock, 503, false},
+		"unblock, Seerr error":   {unblock, 500, false},
+		"unblock, no answer":     {unblock, 0, false},
+		"unblock, title refused": {unblock, 404, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, fsvc, _ := simklApp(t, time.Now())
+			services := a.Seerr.BaseURL
+			a.Seerr = NewSeerr(failingProxy(t, services, tc.code, tc.fails), "k", 1)
+			if done := a.SimklSync(); done != tc.done {
+				t.Errorf("SimklSync returned %v, want %v", done, tc.done)
+			}
+			if n := len(fsvc.posted) + len(fsvc.deleted); n != 5 {
+				t.Errorf("blocklisted %v, unblocked %v, want the 5 other titles handled", fsvc.posted, fsvc.deleted)
+			}
+			if len(fsvc.exclusions) != 1 || len(fsvc.moviePuts) != 1 {
+				t.Errorf("collection rule: exclusions %v, puts %v, want 1 of each", fsvc.exclusions, fsvc.moviePuts)
+			}
+			a.Seerr = NewSeerr(services, "k", 1)
+			if !a.SimklSync() || len(fsvc.posted) != 2 || len(fsvc.deleted) != 4 {
+				t.Errorf("next sync: blocklisted %v, unblocked %v, want the failed title handled too", fsvc.posted, fsvc.deleted)
 			}
 		})
 	}
