@@ -257,6 +257,9 @@ Accepted values:
 - **`PROTECTED_DIRS`**: absolute paths separated by commas; `/` protects everything. A value that names no folder, or
   an entry that isn't an absolute path, stops the start; stray commas next to a folder don't.
 
+Numbers in brackets in the service rows are the steps above. Sonarr, Radarr, qBittorrent, Plex and Jellyfin, once
+configured, also feed their `/metrics` gauges.
+
 | Variable | Default | |
 |---|---|---|
 | `PORT` | `3333` | Webhook server |
@@ -265,24 +268,25 @@ Accepted values:
 | `GRACE_PERIOD` | `24h` | Time between watching and acting; `0` acts at the next check |
 | `CHECK_INTERVAL` | `5m` | How often due episodes and movies are processed; at least `1s` (`0` stops the start, it doesn't disable the check) |
 | `DRY_RUN` | `false` | Log what would happen, change nothing. Watched items stay queued, each logged once per start, and are handled once it is off |
-| `SONARR_URL`, `SONARR_API_KEY` | | Enables the Sonarr rules |
+| `SONARR_URL`, `SONARR_API_KEY` | | Sonarr: rules for watched shows by tag (step 3), per-user show folders (4), download health (8), Seerr orphans (9), upgrade search and import checks for episodes (10, 11), bad episodes reported in Seerr (12) |
 | `DELETE_TAG`, `ARCHIVE_TAG` | `delete-after-watch`, `archive` | Sonarr tag labels; case doesn't matter |
 | `ARCHIVE_DIR` | `/archive` | Archive root |
 | `ANIME_ARCHIVE_DIR` | | Archive root for Sonarr series of type anime (default: `ARCHIVE_DIR`) |
 | `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go (an empty folder setting disables it); the tag's case doesn't matter |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
 | `MERGE_STATE_FILE` | `/data/merges.json` | Archived versions waiting for their merge in Jellyfin |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY`, `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | | Jellyfin, needs both: the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Jellyfin doesn't answer, they wait), favourites and version merging for the movie archive (7), played marks for the upgrade search (10), the existing versions of a movie reported in Seerr (12). The webhook works without them |
+| `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
-| `RADARR_URL`, `RADARR_API_KEY` | | Radarr for per-user movie folders |
+| `RADARR_URL`, `RADARR_API_KEY` | | Radarr: deleting watched movies (step 3, with `MOVIE_DELETE_USERS`), per-user movie folders (4), the collection rule (5), the movie archive (7, with `MOVIE_ARCHIVE_DIR`), download health (8), upgrade search and import checks for movies (10, 11), better movie versions through Seerr (12) |
 | `USER_FOLDERS` | | `2-alice=/base,1-mallox=/base2` (Seerr tag labels; a plain name also routes but can't be created as a tag; step 4 says how a tag is matched to a key) |
 | `WATCHERS` | | `mallocator=1-mallox,owner=1-mallox,alice=2-alice`: viewing account → `USER_FOLDERS` key; only the folder's owner's viewing deletes (empty: anyone's) |
 | `TV_SUBDIR`, `MOVIE_SUBDIR` | `tv`, `movies` | Subfolders below each user's base |
 | `SIMKL_CLIENT_ID`, `SIMKL_TOKEN_FILE` | , `/data/simkl.json` | Simkl app and token (`access_token`, `refresh_token`, `expires_in`, `obtained_at`) |
 | `SIMKL_INTERVAL` | `6h` | `0` disables the Simkl sync |
 | `SIMKL_RULES_FILE` | `/data/simkl-rules.json` | Movies the collection rule already handled (includes legacy cinema decisions) |
-| `SEERR_URL`, `SEERR_API_KEY`, `SEERR_USER_ID` | , , `1` | Seerr for the blocklist (entries attributed to that user) |
-| `PLEX_URL`, `PLEX_COLLECTION_ROOT` | , `/volume1/Video` | Plex local API (no token from an allowed network) for the collection rule |
+| `SEERR_URL`, `SEERR_API_KEY`, `SEERR_USER_ID` | , , `1` | Seerr, needs both the URL and the key: the Simkl sync (step 5; blocklist entries are attributed to `SEERR_USER_ID`), the reset of orphaned TV records (9), Video issues for better movie versions and bad episodes (12) |
+| `PLEX_URL`, `PLEX_COLLECTION_ROOT` | , `/volume1/Video` | Plex local API (no token from an allowed network): the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Plex doesn't answer, they wait), archive folder and movie names (3, 7), the collection rule (5: movie sections below `PLEX_COLLECTION_ROOT`). The webhook works without it |
 | `ARCHIVE_SHOWS`, `DELETE_SHOWS` | | Comma-separated show names for shows not in Sonarr, with the year if Sonarr has another show with that name: `One Piece (2023)` |
 | `SEARCH_DIRS` | the `USER_FOLDERS` folders | Where name-based rules look for files |
 | `QBT_URL`, `QBT_USER`, `QBT_PASS` | | Enables the torrent sweep; credentials optional on qBittorrent's auth whitelist |
