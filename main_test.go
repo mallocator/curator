@@ -143,6 +143,35 @@ func TestMapSettings(t *testing.T) {
 	}
 }
 
+// Without Jellyfin nobody would see the favourites, and movies marked ♥ would be deleted after watching.
+func TestArchiveUsersNeedJellyfin(t *testing.T) {
+	for _, tc := range []struct {
+		users, url, key string
+		missing         []string
+	}{
+		{"mallox", "", "k", []string{"JELLYFIN_URL"}},
+		{"mallox", "http://jellyfin:8096", "", []string{"JELLYFIN_API_KEY"}},
+		{"mallox", "", "", []string{"JELLYFIN_URL", "JELLYFIN_API_KEY"}},
+		{"mallox", "http://jellyfin:8096", "k", nil},
+		{"", "", "", nil},
+		{" ,", "", "", nil}, // names nobody
+	} {
+		t.Setenv("JELLYFIN_ARCHIVE_USERS", tc.users)
+		t.Setenv("JELLYFIN_URL", tc.url)
+		t.Setenv("JELLYFIN_API_KEY", tc.key)
+		var got []string
+		_, err := loadConfig()
+		for _, key := range []string{"JELLYFIN_URL", "JELLYFIN_API_KEY"} {
+			if err != nil && strings.Contains(err.Error(), "missing setting "+key) {
+				got = append(got, key)
+			}
+		}
+		if !slices.Equal(got, tc.missing) || (err != nil) != (tc.missing != nil) {
+			t.Errorf("users %q, URL %q, key %q: error %v, want missing %v", tc.users, tc.url, tc.key, err, tc.missing)
+		}
+	}
+}
+
 // A dropped entry could switch off the rule that only the folder's owner's viewing deletes (owners.go).
 func TestBadMapEntriesStopTheStart(t *testing.T) {
 	for _, tc := range []struct {

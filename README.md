@@ -254,6 +254,8 @@ Accepted values:
 - **Numbers**: whole numbers such as `5`, not negative.
 - **`USER_FOLDERS` and `WATCHERS`**: `name=value` entries separated by commas. An entry without `=`, or with nothing
   before or after it (a folder of just `/` counts as nothing), stops the start; stray commas don't.
+- **`JELLYFIN_ARCHIVE_USERS`**: with a name in it, an empty `JELLYFIN_URL` or `JELLYFIN_API_KEY` stops the start:
+  curator couldn't see the favourites and would delete those movies. Without it, Jellyfin stays optional.
 - **`DELETE_ROOTS`**: one or more folders separated by commas. A value that names no folder, such as just `,` or a
   space, stops the start; stray commas next to a folder don't. `/` stops it too: it would allow deletions everywhere.
 - **`PROTECTED_DIRS`**: absolute paths separated by commas; `/` protects everything. A value that names no folder, or

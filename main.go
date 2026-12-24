@@ -333,6 +333,10 @@ func loadConfig() (Config, error) {
 	if len(c.SearchDirs) == 0 {
 		c.SearchDirs = folderValues(c.UserFolders)
 	}
+	if len(c.JellyfinArchiveUsers) > 0 { // without Jellyfin, movies marked ♥ would be deleted instead of archived
+		env.require("JELLYFIN_URL", c.JellyfinURL, "JELLYFIN_ARCHIVE_USERS")
+		env.require("JELLYFIN_API_KEY", c.JellyfinAPIKey, "JELLYFIN_ARCHIVE_USERS")
+	}
 	return c, errors.Join(env.errs...)
 }
 
@@ -407,6 +411,13 @@ func (s *settings) getMap(key string) map[string]string {
 		m[name] = value
 	}
 	return m
+}
+
+// require reports key as missing when its value is empty, though the setting neededBy can't work without it.
+func (s *settings) require(key, value, neededBy string) {
+	if value == "" {
+		s.errs = append(s.errs, fmt.Errorf("missing setting %s: %s needs it", key, neededBy))
+	}
 }
 
 func readSetting[T any](s *settings, key string, defaultValue T, parse func(string) (T, error), want string) T {
