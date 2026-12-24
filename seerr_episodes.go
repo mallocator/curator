@@ -229,17 +229,13 @@ func (l *seerrUpgradeLog) lastEpisodeSearch(rec *seerrUpgradeRecord) time.Time {
 // otherCopies returns the releases that can replace the reported file, in Sonarr's order; those of groups that
 // reliably deliver starved files (imports.go) come last.
 func (a *App) otherCopies(rs []arrRelease, reported *reportedEpisode, score int) []arrRelease {
-	var good, starved []arrRelease
+	var copies []arrRelease
 	for _, r := range rs {
-		switch {
-		case reported.avoids(r.Title) || !otherCopy(r, score):
-		case a.groupStats().starved(r.ReleaseGroup, a.Config.ImportMinMBPerMin):
-			starved = append(starved, r)
-		default:
-			good = append(good, r)
+		if !reported.avoids(r.Title) && otherCopy(r, score) {
+			copies = append(copies, r)
 		}
 	}
-	return append(good, starved...)
+	return a.starvedLast(copies)
 }
 
 // otherCopy: Sonarr approves the release, or turns it down only because the existing file is good enough already. A

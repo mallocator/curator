@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ import (
 //   - searched every 30 min for the first 6 h, hourly until 2 days, every 6 h until UPGRADE_WINDOW;
 //   - after the window, files below the cutoff are searched every UPGRADE_LATE_INTERVAL until they are watched;
 //   - the app decides: curator grabs the first approved release of an interactive search (the app's own order);
+//   - when the app refuses a grab (the indexer no longer has the release), the next one is tried (grabFirst);
 //   - fallback: with no file and nothing approved after UPGRADE_FALLBACK, the best release rejected only for the size
 //     floor is grabbed, else the best one a resolution step below the profile's lowest (720p for a 1080p profile,
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
@@ -30,7 +32,7 @@ import (
 //     UPGRADE_MAX_SEARCHES searches per run;
 //   - files in the archive are skipped (inArchive): the app deletes the old file when it imports a better one;
 //   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
-//   - groups whose imports measured starved (imports.go) are passed over when the app approved one from another group.
+//   - groups whose imports measured starved (imports.go) come after those of other groups (starvedLast).
 
 type arrRelease struct {
 	GUID              string   `json:"guid"`
@@ -49,6 +51,7 @@ type arrRelease struct {
 			Resolution int    `json:"resolution"`
 		} `json:"quality"`
 	} `json:"quality"`
+	Relaxed string `json:"-"` // what the fallback overlooks to take it (fallbackReleases)
 }
 
 // searchClient: interactive searches wait for every indexer (FlareSolverr challenges take tens of seconds).
@@ -68,6 +71,25 @@ func (a *Arr) Grab(r arrRelease) error {
 	c := *a
 	c.Client = searchClient
 	return c.do("POST", "/api/v3/release", map[string]any{"guid": r.GUID, "indexerId": r.IndexerID}, nil)
+}
+
+// maxGrabs: how many releases of one search curator tries to grab.
+const maxGrabs = 5
+
+// grabFirst grabs the first of rs, at most maxGrabs tries, that the app doesn't refuse, and returns it. When the app
+// doesn't answer (errOutage), it stops: the grab may have worked. The error is that of the last grab; each is logged
+// after prefix.
+func (a *Arr) grabFirst(rs []arrRelease, prefix string) (r arrRelease, err error) {
+	for _, r = range rs[:min(len(rs), maxGrabs)] {
+		if err = a.Grab(r); err == nil {
+			return r, nil
+		}
+		log.Printf("%s: grabbing %s: %v", prefix, r.Title, err)
+		if errors.Is(err, errOutage) {
+			break
+		}
+	}
+	return arrRelease{}, err
 }
 
 // arrProfile is what the upgrade search needs from a quality profile.
@@ -129,44 +151,32 @@ func (a *Arr) qualityProfiles() (map[int]arrProfile, error) {
 func sizeFloor(m string) bool { return strings.Contains(m, "is smaller than minimum allowed") }
 func notWanted(m string) bool { return strings.Contains(m, "is not wanted in profile") }
 
-// fallbackRelease picks what to take when nothing is acceptable: the best release whose only problem is the size
-// floor, else the best one at resolution res (the profile's fallback; 0: none) rejected only for its quality (and
+// fallbackReleases returns what to take when nothing is acceptable, best first: the releases whose only problem is the
+// size floor, then those at resolution res (the profile's fallback; 0: none) rejected only for their quality (and
 // size). Best = format score, then size.
-func fallbackRelease(rs []arrRelease, res int) (arrRelease, string, bool) {
-	type tier struct {
-		reason string
-		res    int // only releases at this resolution (0: any)
-		ok     func(m string) bool
-	}
-	tiers := []tier{{"under the size floor", 0, sizeFloor}}
-	if res > 0 {
-		tiers = append(tiers, tier{fmt.Sprintf("%dp", res), res, func(m string) bool { return sizeFloor(m) || notWanted(m) }})
-	}
-	for _, t := range tiers {
-		var cands []arrRelease
-		for _, r := range rs {
-			if r.Approved || len(r.Rejections) == 0 || (t.res > 0 && r.Quality.Quality.Resolution != t.res) {
-				continue
-			}
-			ok := true
-			for _, m := range r.Rejections {
-				ok = ok && t.ok(m)
-			}
-			if ok {
-				cands = append(cands, r)
-			}
+func fallbackReleases(rs []arrRelease, res int) []arrRelease {
+	var floor, lower []arrRelease
+	for _, r := range rs {
+		rejectedOnly := func(ok func(m string) bool) bool {
+			return !slices.ContainsFunc(r.Rejections, func(m string) bool { return !ok(m) })
 		}
-		if len(cands) > 0 {
-			sort.SliceStable(cands, func(i, j int) bool {
-				if cands[i].CustomFormatScore != cands[j].CustomFormatScore {
-					return cands[i].CustomFormatScore > cands[j].CustomFormatScore
-				}
-				return cands[i].Size > cands[j].Size
-			})
-			return cands[0], t.reason, true
+		switch {
+		case r.Approved || len(r.Rejections) == 0:
+		case rejectedOnly(sizeFloor):
+			r.Relaxed = "under the size floor"
+			floor = append(floor, r)
+		case res > 0 && r.Quality.Quality.Resolution == res &&
+			rejectedOnly(func(m string) bool { return sizeFloor(m) || notWanted(m) }):
+			r.Relaxed = fmt.Sprintf("%dp", res)
+			lower = append(lower, r)
 		}
 	}
-	return arrRelease{}, "", false
+	for _, c := range [][]arrRelease{floor, lower} {
+		slices.SortStableFunc(c, func(x, y arrRelease) int {
+			return cmp.Or(cmp.Compare(y.CustomFormatScore, x.CustomFormatScore), cmp.Compare(y.Size, x.Size))
+		})
+	}
+	return append(floor, lower...)
 }
 
 // upgradeItem is an episode or movie the upgrade search looks after.
@@ -346,7 +356,7 @@ func later(a, b time.Time) time.Time {
 }
 
 // upgradeOne searches for one item and grabs what the app approves, or the fallback. The error is that of a failed
-// search or grab, already logged.
+// search, or of the last grab when none worked; already logged.
 func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) error {
 	metrics.Inc("curator_upgrade_searches_total", "app", strings.ToLower(it.App))
 	rs, err := app.Releases(it.Query)
@@ -354,52 +364,37 @@ func (a *App) upgradeOne(app *Arr, it upgradeItem, fallback bool) error {
 		log.Printf("Upgrades (%s): searching %s: %v", it.App, it.Name, err)
 		return err
 	}
-	var pick arrRelease
-	reason := ""
-	best := -1 // the first approved release that isn't from a starved group, else the first approved one
-	g := a.groupStats()
-	for i, r := range rs {
-		if !r.Approved {
-			continue
-		}
-		if !g.starved(r.ReleaseGroup, a.Config.ImportMinMBPerMin) {
-			best = i
-			break
-		}
-		if best < 0 {
-			best = i
+	var picks []arrRelease
+	for _, r := range rs {
+		if r.Approved {
+			picks = append(picks, r)
 		}
 	}
-	if best >= 0 {
-		for _, r := range rs[:best] {
-			if r.Approved {
-				a.debugf("Upgrades (%s): passing over %s for %s: %s's files measured under %.0f MB/min", it.App, r.Title, it.Name,
-					r.ReleaseGroup, a.Config.ImportMinMBPerMin)
-			}
-		}
-		pick, reason = rs[best], "upgrade"
-		if !it.HasFile {
-			reason = "new"
-		}
+	picks = a.starvedLast(picks)
+	reason := "upgrade"
+	if !it.HasFile {
+		reason = "new"
 	}
-	if reason == "" && fallback {
-		if r, why, ok := fallbackRelease(rs, it.Fallback); ok {
-			pick, reason = r, "fallback"
-			log.Printf("Upgrades (%s): nothing acceptable for %s after %s; falling back to a release %s", it.App, it.Name,
-				a.Config.UpgradeFallback, why)
-		}
+	if len(picks) == 0 && fallback {
+		picks, reason = fallbackReleases(rs, it.Fallback), "fallback"
 	}
-	if reason == "" {
+	if len(picks) == 0 {
 		a.debugf("Upgrades (%s): %s (%s): nothing better among %d releases", it.App, it.Name, it.state(), len(rs))
 		return nil
+	}
+	pick := picks[0]
+	if !a.Config.DryRun {
+		if pick, err = app.grabFirst(picks, fmt.Sprintf("Upgrades (%s): %s", it.App, it.Name)); err != nil {
+			return err
+		}
+	}
+	if pick.Relaxed != "" {
+		log.Printf("Upgrades (%s): nothing acceptable for %s after %s; falling back to a release %s", it.App, it.Name,
+			a.Config.UpgradeFallback, pick.Relaxed)
 	}
 	if a.Config.DryRun {
 		log.Printf("[dry run] Upgrades (%s): would grab %s for %s (%s, score %d)", it.App, pick.Title, it.Name, it.state(), pick.CustomFormatScore)
 		return nil
-	}
-	if err := app.Grab(pick); err != nil {
-		log.Printf("Upgrades (%s): grabbing %s for %s: %v", it.App, pick.Title, it.Name, err)
-		return err
 	}
 	log.Printf("Upgrades (%s): grabbed %s for %s (%s -> score %d, %s, %d MB, %s)", it.App, pick.Title, it.Name, it.state(),
 		pick.CustomFormatScore, pick.Quality.Quality.Name, pick.Size>>20, pick.Indexer)

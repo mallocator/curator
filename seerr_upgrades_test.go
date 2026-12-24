@@ -39,9 +39,9 @@ func TestBetterThan(t *testing.T) {
 	if !betterThan(upRel("anything", 480, 1, true), nil) {
 		t.Error("with no known version any release is better")
 	}
-	r, ok := pickUpgrade([]arrRelease{upRel("2160p not approved", 2160, 20, false), upRel("1080p", 1080, 9, true), upRel("2160p", 2160, 18, true)}, have)
-	if !ok || r.Title != "2160p" {
-		t.Errorf("picked %q, want the first approved release that is better", r.Title)
+	rs := betterReleases([]arrRelease{upRel("2160p not approved", 2160, 20, false), upRel("1080p", 1080, 9, true), upRel("2160p", 2160, 18, true)}, have)
+	if len(rs) != 1 || rs[0].Title != "2160p" {
+		t.Errorf("better: %v, want the approved 2160p release", rs)
 	}
 	if resolutionClass(800, 1920) != 1080 || resolutionClass(1600, 3840) != 2160 || resolutionClass(536, 1280) != 720 {
 		t.Error("resolution classes from frame size")
@@ -59,6 +59,8 @@ type fakeUpgradeEnv struct {
 	releases    []arrRelease
 	queue       []map[string]any // radarr's downloads
 	grabbed     []string
+	refuse      map[string]int // release guid -> status a grab of it is answered with
+	tried       []string       // releases curator tried to grab, also the refused ones
 	deleted     []string
 	tagsCreated []string
 	versions    []map[string]any // jellyfin media sources
@@ -142,7 +144,13 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 		case p == "/api/v3/release" && r.Method == "GET":
 			write(env.releases)
 		case p == "/api/v3/release" && r.Method == "POST":
-			env.grabbed = append(env.grabbed, body["guid"].(string))
+			guid := body["guid"].(string)
+			env.tried = append(env.tried, guid)
+			if code := env.refuse[guid]; code != 0 {
+				w.WriteHeader(code)
+				return
+			}
+			env.grabbed = append(env.grabbed, guid)
 		case p == "/Users":
 			write([]map[string]any{{"Id": "kid", "Name": "kid", "Policy": map[string]any{"IsAdministrator": false}},
 				{"Id": "admin", "Name": "mallox", "Policy": map[string]any{"IsAdministrator": true}}})
@@ -783,6 +791,60 @@ func TestSeerrUpgradeFailedSearchOrGrab(t *testing.T) {
 			a.SeerrUpgrades()
 			if (len(env.grabbed) == 1) != tc.retry {
 				t.Errorf("next run: grabbed %v, want a search: %v", env.grabbed, tc.retry)
+			}
+		})
+	}
+}
+
+// When Radarr refuses a grab, the next release that beats the current version is tried; when it doesn't answer, none is.
+func TestSeerrUpgradeRefusedGrab(t *testing.T) {
+	const gone, down = http.StatusConflict, http.StatusServiceUnavailable
+	better := func(n int) (rs []arrRelease) {
+		for i := range n {
+			rs = append(rs, upRel(fmt.Sprintf("r%d", i+1), 2160, 25, true))
+		}
+		return rs
+	}
+	for _, tc := range []struct {
+		name     string
+		releases []arrRelease
+		refuse   map[string]int
+		tried    string
+		grabbed  string
+		retry    bool // on the next run instead of a day later
+	}{
+		{"next better one", []arrRelease{upRel("r1", 2160, 25, true), upRel("not approved", 2160, 30, false),
+			upRel("not better", 1080, 9, true), upRel("r2", 2160, 20, true), upRel("r3", 2160, 22, true)},
+			map[string]int{"r1": gone}, "r1,r2", "r2", false},
+		{"no other better one", []arrRelease{upRel("r1", 2160, 25, true), upRel("not better", 1080, 9, true)},
+			map[string]int{"r1": gone}, "r1", "", false},
+		{"outage", better(2), map[string]int{"r1": down}, "r1", "", true},
+		{"outage after a refusal", better(3), map[string]int{"r1": gone, "r2": down}, "r1,r2", "", true},
+		{"at most 5", better(6), map[string]int{"r1": gone, "r2": gone, "r3": gone, "r4": gone, "r5": gone}, "r1,r2,r3,r4,r5", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, a, now := archivedMovie(t)
+			env.versions = []map[string]any{{"Size": 8 << 30, "MediaStreams": []map[string]any{{"Type": "Video", "Height": 800, "Width": 1920}}}}
+			env.releases, env.refuse = tc.releases, tc.refuse
+			last := now.Add(-25 * time.Hour)
+			rec := &seerrUpgradeRecord{Tmdb: 754, Stage: "searching", Started: last, LastSearch: last}
+			a.seerrUpgradeLog().items[5] = rec
+
+			a.SeerrUpgrades()
+			if got := strings.Join(env.tried, ","); got != tc.tried {
+				t.Errorf("tried %s, want %s", got, tc.tried)
+			}
+			if got := strings.Join(env.grabbed, ","); got != tc.grabbed || rec.Release != tc.grabbed {
+				t.Errorf("grabbed %q, record names %q, want %q", got, rec.Release, tc.grabbed)
+			}
+			if tc.grabbed == "" && (len(env.comments) != 0 || rec.Stage != "searching") {
+				t.Errorf("nothing grabbed: comments %v stage %s", env.comments, rec.Stage)
+			}
+			if tc.grabbed != "" && (len(env.comments) != 1 || !strings.Contains(env.comments[0], ": "+tc.grabbed+" (2160p, 20.0 GB")) {
+				t.Errorf("comments %v, want one naming %s", env.comments, tc.grabbed)
+			}
+			if rec.LastSearch.Equal(last) != tc.retry {
+				t.Errorf("last search %s, want a retry on the next run: %v", rec.LastSearch, tc.retry)
 			}
 		})
 	}

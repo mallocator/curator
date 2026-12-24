@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,9 +50,12 @@ func TestFallbackRelease(t *testing.T) {
 		}, ""},
 	}
 	for _, c := range cases {
-		got, _, ok := fallbackRelease(c.rs, 720)
-		if got.Title != c.want || ok != (c.want != "") {
-			t.Errorf("%s: got %q (%v), want %q", c.name, got.Title, ok, c.want)
+		got := ""
+		if rs := fallbackReleases(c.rs, 720); len(rs) > 0 {
+			got = rs[0].Title
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
 	// a 4K-only profile falls back to 1080p, not past it to 720p (Blue Planet III, 2026-11-12)
@@ -60,11 +64,11 @@ func TestFallbackRelease(t *testing.T) {
 		rel("1080p MeGusta", -490, false, 1080, "HDTV-1080p is not wanted in profile"),
 		rel("1080p WEB-DL", 270, false, 1080, "WEBDL-1080p is not wanted in profile"),
 	}
-	if got, why, _ := fallbackRelease(uhd, 1080); got.Title != "1080p WEB-DL" || why != "1080p" {
-		t.Errorf("4K profile: got %q (%s), want 1080p WEB-DL", got.Title, why)
+	if got := fallbackReleases(uhd, 1080); len(got) != 2 || got[0].Title != "1080p WEB-DL" || got[0].Relaxed != "1080p" {
+		t.Errorf("4K profile: got %v, want 1080p WEB-DL, then 1080p MeGusta", got)
 	}
-	if got, _, ok := fallbackRelease(uhd, 0); ok {
-		t.Errorf("no quality fallback: got %q", got.Title)
+	if got := fallbackReleases(uhd, 0); len(got) != 0 {
+		t.Errorf("no quality fallback: got %v", got)
 	}
 }
 
@@ -678,6 +682,67 @@ func TestUpgradeSearchFailedSearchOrGrab(t *testing.T) {
 			runs("just before the usual interval", 0)
 			now = now.Add(time.Minute)
 			runs("after the usual interval", 1)
+		})
+	}
+}
+
+// When the app refuses a grab, the next acceptable release is tried; when it doesn't answer, none is.
+func TestUpgradeRefusedGrab(t *testing.T) {
+	const gone, down = http.StatusConflict, http.StatusServiceUnavailable
+	const floor, not720 = "560.0 MB is smaller than minimum allowed 780.0 MB", "WEBDL-720p is not wanted in profile"
+	starved := func(title string) arrRelease {
+		r := rel(title, 300, true, 1080)
+		r.ReleaseGroup = "TinyRip"
+		return r
+	}
+	var approved []arrRelease
+	for i := range 6 {
+		approved = append(approved, rel(fmt.Sprintf("r%d", i+1), 100, true, 1080))
+	}
+	fallbacks := []arrRelease{rel("720p", 400, false, 720, not720), rel("unknown", 500, false, 1080, "Unknown Series"),
+		rel("small 720p", 50, false, 720, floor), rel("small 1080p", 100, false, 1080, floor)}
+	for _, tc := range []struct {
+		name     string
+		releases []arrRelease
+		answers  map[string]int // to grabs, by release (none: it works)
+		tried    string
+		outage   bool
+	}{
+		{"next approved", approved, map[string]int{"r1": gone}, "r1,r2", false},
+		{"starved groups last", []arrRelease{starved("s1"), approved[0], starved("s2"), approved[1]},
+			map[string]int{"r1": gone, "r2": gone, "s1": gone}, "r1,r2,s1,s2", false},
+		{"no fallback when one was approved", append([]arrRelease{approved[0]}, fallbacks...), map[string]int{"r1": gone}, "r1", false},
+		{"next fallback, each once", fallbacks, map[string]int{"small 1080p": gone, "small 720p": gone, "720p": gone},
+			"small 1080p,small 720p,720p", false},
+		{"outage", approved, map[string]int{"r1": down}, "r1", true},
+		{"outage after a refusal", approved, map[string]int{"r1": gone, "r2": down}, "r1,r2", true},
+		{"at most 5", approved, map[string]int{"r1": gone, "r2": gone, "r3": gone, "r4": gone, "r5": gone}, "r1,r2,r3,r4,r5", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tried []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					json.NewEncoder(w).Encode(tc.releases)
+					return
+				}
+				var body arrRelease
+				json.NewDecoder(r.Body).Decode(&body)
+				tried = append(tried, body.GUID)
+				if code := tc.answers[body.GUID]; code != 0 {
+					w.WriteHeader(code)
+				}
+			}))
+			defer srv.Close()
+			a := newTestApp(t)
+			a.Config.GroupStatsFile, a.Config.ImportMinMBPerMin = filepath.Join(t.TempDir(), "groups.json"), 12
+			a.groupStats().Groups["tinyrip"] = []float64{5, 5, 5}
+			err := a.upgradeOne(NewArr(srv.URL, "k"), upgradeItem{App: "Sonarr", Name: "Show S01E05", Query: "episodeId=5", Fallback: 720}, true)
+			if got := strings.Join(tried, ","); got != tc.tried {
+				t.Errorf("tried %s, want %s", got, tc.tried)
+			}
+			if errors.Is(err, errOutage) != tc.outage {
+				t.Errorf("error %v, want an outage: %v", err, tc.outage)
+			}
 		})
 	}
 }

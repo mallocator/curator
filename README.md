@@ -182,22 +182,24 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    1080p one. It grabs the app's first approved
    release (the app's own ranking). With no file and nothing approved after `UPGRADE_FALLBACK`, the requirement is
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
-   the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
+   the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). When the app refuses a grab (the indexer no
+   longer has the release, for example), curator tries the next release that qualifies, at most 5 per search; if all are
+   refused, the next search comes after the usual interval. Watched items (pending queue,
    Jellyfin played marks; a file with two episodes, `S01E01-E02`, counts as watched once either is) and files playing
    in Jellyfin/Plex are skipped (while one of them doesn't answer: every item that has a file; missing ones are
    still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders or `PROTECTED_DIRS` are never
    searched for, because the app deletes the old file when it imports a better one.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
-   schedule; the other app's are searched as usual. When one doesn't answer the search or the grab for an item, that
-   item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual
+   schedule; the other app's are searched as usual. When one doesn't answer the search or a grab
+   for an item, no other release is tried and that item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual
    interval. Any other error waits the usual interval.
 11. **Import checks** (with the upgrade search): every file imported within `UPGRADE_WINDOW` is measured in MB per
    minute of runtime (`/metrics`). A file whose picture is smaller than its quality claims (a "1080p" that is 720p) has
    the grab it came from marked failed, so the app blocklists it and searches again; a newer grab still downloading is
    left alone, and a movie file imported by hand marks none. For a file in the archive folders or `PROTECTED_DIRS` no grab
    is marked either: the replacement would delete it. Each release group's measured MB/min (last 20 files) is
-   kept; the upgrade search passes over approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN`
-   when the app approved one from another group too; if all are from such groups, it grabs the first.
+   kept; the upgrade search tries approved releases of groups whose median stays under `IMPORT_MIN_MB_PER_MIN` only
+   after those of all other groups.
 
    An episode file imported by hand marks no grab, neither here nor for a reported bad episode (12), even when
    Sonarr takes another copy still downloading for its source.
@@ -207,8 +209,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    asks for a better version: curator puts the movie (back) into Radarr unmonitored with `SEERR_UPGRADE_PROFILE`, the
    archive tag and the reporter's user tag (lifting the import exclusion of an archived film), searches, and grabs the
    first release Radarr approves that beats the best existing version (Jellyfin's archive copies and Radarr's file): a
-   higher resolution, or the same at 1.5x the size. The archive step then copies it next to the old version (nothing in
-   the archive is replaced) and Jellyfin merges them. A movie Radarr already has keeps its tags: without the archive tag
+   higher resolution, or the same at 1.5x the size. When Radarr refuses the grab, the next release that qualifies is
+   tried, at most 5 per search; if all are refused, curator searches again a day later. The archive
+   step then copies it next to the old version (nothing in the archive is replaced) and Jellyfin merges them. A movie Radarr already has keeps its tags: without the archive tag
    or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there.
    If its file in Radarr is itself in the archive folders or `PROTECTED_DIRS`, the issue gets one comment and nothing changes. Each step
    is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr

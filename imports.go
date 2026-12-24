@@ -129,6 +129,26 @@ func (g *groupStats) starved(group string, min float64) bool {
 	return len(v) >= 3 && median(v) < min
 }
 
+// starvedLast moves the releases of starved groups behind the others; both keep their order.
+func (a *App) starvedLast(rs []arrRelease) []arrRelease {
+	g := a.groupStats()
+	var good, starved []arrRelease
+	for _, r := range rs {
+		if g.starved(r.ReleaseGroup, a.Config.ImportMinMBPerMin) {
+			starved = append(starved, r)
+		} else {
+			good = append(good, r)
+		}
+	}
+	if len(good) > 0 {
+		for _, r := range starved {
+			a.debugf("Imports: %s comes after the releases of other groups: %s's files measured under %.0f MB/min", r.Title,
+				r.ReleaseGroup, a.Config.ImportMinMBPerMin)
+		}
+	}
+	return append(good, starved...)
+}
+
 func (a *App) groupStats() *groupStats {
 	a.groupsOnce.Do(func() { a.groups = loadGroupStats(a.Config.GroupStatsFile) })
 	return a.groups

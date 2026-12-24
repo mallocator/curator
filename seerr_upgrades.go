@@ -21,8 +21,9 @@ import (
 //     exclusion: the exclusion is lifted), unmonitored, quality profile SEERR_UPGRADE_PROFILE, tagged for the archive
 //     and with the reporter's user tag;
 //   - an interactive search; the first release Radarr approves that beats the best version already there is grabbed:
-//     a higher resolution, or the same resolution at SeerrUpgradeMinSizeRatio x the size. Existing versions come from
-//     Jellyfin (archive copies) and from Radarr's own file;
+//     a higher resolution, or the same resolution at SeerrUpgradeMinSizeRatio x the size. When Radarr refuses the grab,
+//     the next such release is tried (grabFirst). Existing versions come from Jellyfin (archive copies) and from
+//     Radarr's own file;
 //   - the archive step (movies.go) copies the download next to the old version (another resolution label) and Jellyfin
 //     merges the versions: nothing in the archive is replaced or deleted (only the owner does that). A movie that was in
 //     Radarr already and isn't marked for the archive stays there instead, and the download replaces its file;
@@ -197,14 +198,14 @@ func betterThan(r arrRelease, have []mediaVersion) bool {
 	return res > best.Resolution || (res == best.Resolution && float64(r.Size) >= SeerrUpgradeMinSizeRatio*float64(best.Size))
 }
 
-// pickUpgrade returns the first release Radarr approves that beats the existing versions (Radarr's own order).
-func pickUpgrade(rs []arrRelease, have []mediaVersion) (arrRelease, bool) {
+// betterReleases returns the releases Radarr approves that beat the existing versions, in Radarr's own order.
+func betterReleases(rs []arrRelease, have []mediaVersion) (better []arrRelease) {
 	for _, r := range rs {
 		if r.Approved && betterThan(r, have) {
-			return r, true
+			better = append(better, r)
 		}
 	}
-	return arrRelease{}, false
+	return better
 }
 
 type seerrUpgradeRecord struct {
@@ -432,8 +433,8 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		return
 	}
 	best, haveAny := bestVersion(have)
-	r, ok := pickUpgrade(rs, have)
-	if !ok {
+	better := betterReleases(rs, have)
+	if len(better) == 0 {
 		log.Printf("Seerr upgrades: %s: nothing better than %s among %d releases", rec.Title, describeHave(best, haveAny), len(rs))
 		if !rec.Told {
 			a.seerrComment(is.ID, fmt.Sprintf("Looking for a better version of %s than the current one (%s): nothing better is available right now. I'll look again every day%s.", rec.Title, describeHave(best, haveAny), a.upgradeLimit("for")))
@@ -441,8 +442,8 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		}
 		return
 	}
-	if err := a.Radarr.Grab(r); err != nil {
-		log.Printf("Seerr upgrades: %s: grabbing %s: %v", rec.Title, r.Title, err)
+	r, err := a.Radarr.grabFirst(better, "Seerr upgrades: "+rec.Title)
+	if err != nil {
 		if errors.Is(err, errOutage) {
 			rec.LastSearch = last // the next run tries again
 		}
