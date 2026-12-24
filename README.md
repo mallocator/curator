@@ -246,7 +246,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 
     **Reopening** a closed or resolved issue starts over, with the full `SEERR_UPGRADE_DAYS`: for a movie, curator looks
     for a release better than the best version there is now; for an episode, the file that is there now counts as the bad
-    one, and the releases tried before are not taken again. An issue that stayed open after curator gave up or had
+    one, and the releases tried before are not taken again. A movie issue closed while its download was running goes on
+    with that download if Radarr's queue still shows it making progress; when Radarr doesn't answer, the next run tries
+    again. An issue that stayed open after curator gave up or had
     nothing to do doesn't start again: close it, wait one `SEERR_UPGRADE_INTERVAL`, then reopen it.
 
     With `DRY_RUN` on, each issue is logged once a day at most, and the time doesn't count towards `SEERR_UPGRADE_DAYS`.

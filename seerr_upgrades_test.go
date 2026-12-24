@@ -444,6 +444,19 @@ func TestSeerrUpgradeReopenedIssue(t *testing.T) {
 				t.Fatalf("resolved %v issues %v", env.resolved, env.issues)
 			}
 		},
+		"closed, then the download arrived": func(env *fakeUpgradeEnv, a *App, now *time.Time) {
+			env.issues = nil
+			a.SeerrUpgrades()
+			env.movies[1404] = radarrFile(2160, 24, now.Add(time.Hour), 2)
+			env.queue = []map[string]any{{"id": 1, "movieId": 1404, "sizeleft": 0}} // for a moment after the import
+		},
+		"closed, then the download stopped": func(env *fakeUpgradeEnv, a *App, now *time.Time) {
+			env.queue = []map[string]any{{"id": 1, "movieId": 1404, "sizeleft": 5000}}
+			a.SeerrUpgrades()
+			env.issues = nil
+			a.SeerrUpgrades()
+			*now = now.Add(4 * 24 * time.Hour)
+		},
 		"closed after giving up": func(env *fakeUpgradeEnv, a *App, now *time.Time) {
 			*now = now.Add(4 * 24 * time.Hour) // the download never arrived
 			a.SeerrUpgrades()
@@ -466,6 +479,41 @@ func TestSeerrUpgradeReopenedIssue(t *testing.T) {
 			a.SeerrUpgrades()
 			if len(env.grabbed) != 2 || env.grabbed[1] != "FaceOff.2160p.better" || len(env.comments) != comments+1 {
 				t.Errorf("grabbed %v comments %q, want a new search", env.grabbed, env.comments)
+			}
+		})
+	}
+}
+
+// Closed by mistake and reopened while the download runs: that download goes on, and no second one is grabbed.
+func TestSeerrUpgradeReopenedDuringDownload(t *testing.T) {
+	for name, left := range map[string]int{"downloading": 5000, "waiting for the import": 0} {
+		t.Run(name, func(t *testing.T) {
+			env, a, now := archivedMovie(t)
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+			a.SeerrUpgrades()
+			issues := env.issues
+			env.issues = nil
+			a.SeerrUpgrades() // sees it closed
+			a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+			*now = now.Add(4 * 24 * time.Hour)
+			env.issues, env.releases = issues, []arrRelease{upRel("FaceOff.2160p.better", 2160, 50, true)}
+			env.queue = []map[string]any{{"id": 1, "movieId": 99, "sizeleft": left}}
+			env.fail = map[string]int{"GET /api/v3/queue": http.StatusServiceUnavailable}
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 1 || len(env.comments) != 1 {
+				t.Fatalf("queue unknown: grabbed %v comments %q, want it to wait", env.grabbed, env.comments)
+			}
+			env.fail = nil
+			a.SeerrUpgrades()
+			a.SeerrUpgrades()
+			env.queue = nil
+			archiveFaceOff(env)
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 1 || len(env.resolved) != 1 || len(env.movies) != 0 || len(env.exclusions) != 1 {
+				t.Errorf("grabbed %v resolved %v movies %v exclusions %v", env.grabbed, env.resolved, env.movies, env.exclusions)
+			}
+			if len(env.comments) != 2 || !strings.HasPrefix(env.comments[1], "Done") {
+				t.Errorf("comments %q", env.comments)
 			}
 		})
 	}

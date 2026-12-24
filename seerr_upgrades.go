@@ -36,7 +36,8 @@ import (
 //     again with its exclusion, tried on every run until Radarr confirms, unless another issue still works on it);
 //   - an issue closed by hand stops the work the same way. A movie curator added stays in Radarr while its download may
 //     still arrive, and goes after 3 days without progress.
-//   - an issue that is open again after it was closed or resolved starts over; one that stayed open doesn't.
+//   - an issue that is open again after it was closed or resolved starts over, but a movie's download that is still
+//     running goes on instead; one that stayed open doesn't start again.
 //
 // Video issues on single episodes: seerr_episodes.go. State of both: SEERR_UPGRADE_STATE_FILE.
 
@@ -221,7 +222,7 @@ type seerrUpgradeRecord struct {
 	GrabbedAt  time.Time `json:"grabbed_at,omitzero"`
 	Release    string    `json:"release,omitempty"`    // the last grab; kept while searching again, as it may still arrive
 	SizeLeft   float64   `json:"size_left,omitempty"`  // of the download, when last seen in Radarr's queue
-	ProgressAt time.Time `json:"progress_at,omitzero"` // when SizeLeft last changed
+	ProgressAt time.Time `json:"progress_at,omitzero"` // when SizeLeft was first seen or last changed
 	Told       bool      `json:"told,omitempty"`       // "nothing better yet" was commented
 	Finished   time.Time `json:"finished,omitzero"`
 	Paused     time.Time `json:"paused,omitzero"` // since when a dry run has kept curator from working on it
@@ -300,8 +301,7 @@ func (a *App) SeerrUpgrades() {
 		}
 		open[is.ID] = true
 		if rec := l.items[is.ID]; rec != nil && (rec.Stage == "closed" || rec.Stage == "done") {
-			log.Printf("Seerr upgrades: issue %d (%s) was reopened; starting over", is.ID, rec.Title)
-			l.items[is.ID] = rec.reopened(a.now())
+			l.items[is.ID] = a.seerrReopen(is.ID, rec)
 		}
 		if rec := l.items[is.ID]; rec != nil {
 			rec.pause(a.Config.DryRun, a.now())
@@ -356,6 +356,26 @@ func (a *App) SeerrUpgrades() {
 			delete(l.items, id)
 		}
 	}
+}
+
+// seerrReopen returns the record to work on for an issue that is open again. A movie whose download still makes progress
+// goes on with it; anything else starts over. When Radarr doesn't answer, the record stays closed for the next run.
+func (a *App) seerrReopen(id int, rec *seerrUpgradeRecord) *seerrUpgradeRecord {
+	if rec.Stage == "closed" && rec.RadarrID != 0 && rec.Release != "" && a.Radarr != nil {
+		m, moving, err := a.seerrUpgradeDownload(rec)
+		if err != nil && !isNotFound(err) {
+			log.Printf("Seerr upgrades: issue %d (%s) was reopened: %v (trying again next run)", id, rec.Title, err)
+			return rec
+		}
+		if err == nil && moving && !rec.hasUpgrade(m, false) {
+			log.Printf("Seerr upgrades: issue %d (%s) was reopened; going on with the download of %s", id, rec.Title, rec.Release)
+			rec.Stage, rec.Started = "grabbed", a.now()
+			rec.Remove, rec.Finished, rec.Paused = false, time.Time{}, time.Time{}
+			return rec
+		}
+	}
+	log.Printf("Seerr upgrades: issue %d (%s) was reopened; starting over", id, rec.Title)
+	return rec.reopened(a.now())
 }
 
 // reopened is the record an issue starts over with. A movie still to be removed from Radarr stays for the new search and
@@ -536,7 +556,7 @@ func (a *App) seerrUpgradeDownload(rec *seerrUpgradeRecord) (m radarrMovie, movi
 			queued, left = true, left+q.SizeLeft
 		}
 	}
-	if queued && left != rec.SizeLeft {
+	if queued && (left != rec.SizeLeft || rec.ProgressAt.IsZero()) { // first seen counts too, even with nothing left
 		rec.SizeLeft, rec.ProgressAt = left, a.now()
 	}
 	moving = queued && a.now().Sub(rec.ProgressAt) <= seerrUpgradeWait
