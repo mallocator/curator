@@ -133,7 +133,9 @@ func (w polledWatch) String() string {
 	return fmt.Sprintf("%s S%02dE%02d (%s %s, %s)", w.Series, w.Season, w.Episode, w.Source, w.User, w.At.Format("2006-01-02 15:04"))
 }
 
-// PlayedEpisodes returns the episodes each Jellyfin user marked played since the given time.
+// PlayedEpisodes returns the episodes each Jellyfin user marked played since the given time. One without a series (a
+// loose file) counts when its title names the episode. It is never taken for a movie: its TMDB id is an episode's, and
+// could be another film's.
 func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
 	var users []struct {
 		ID   string `json:"Id"`
@@ -166,12 +168,19 @@ func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
 			older := false
 			for _, it := range page.Items {
 				at, err := time.Parse(time.RFC3339Nano, it.UserData.LastPlayedDate)
-				if err != nil || it.SeriesName == "" {
+				if err != nil {
 					continue // marked played without a date: can't tell when, so it can't be "new"
 				}
 				if at.Before(since) {
 					older = true
 					break
+				}
+				if it.SeriesName == "" {
+					e := movieOrEpisode("jellyfin", it.Name)
+					if e.Type != "episode" {
+						continue
+					}
+					it.SeriesName, it.Season, it.Episode = e.Series, e.Season, e.Episode
 				}
 				out = append(out, polledWatch{Source: "jellyfin", User: u.Name, ItemID: it.ID, Series: it.SeriesName,
 					Season: it.Season, Episode: it.Episode, Title: it.Name, At: at})
@@ -184,7 +193,8 @@ func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
 	return out, nil
 }
 
-// PlayedMoviesSince returns the movies each Jellyfin user marked played since the given time.
+// PlayedMoviesSince returns the movies each Jellyfin user marked played since the given time, with the files Jellyfin
+// lists as a plain Video.
 func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 	var users []struct {
 		ID   string `json:"Id"`
@@ -206,7 +216,7 @@ func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 				} `json:"UserData"`
 			} `json:"Items"`
 		}
-		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Movie"}, "IsPlayed": {"true"},
+		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Movie,Video"}, "IsPlayed": {"true"},
 			"SortBy": {"DatePlayed"}, "SortOrder": {"Descending"}, "EnableUserData": {"true"}, "Fields": {"ProviderIds"},
 			"Limit": {"100"}}
 		if err := j.get("/Users/"+u.ID+"/Items?"+q.Encode(), &page); err != nil {

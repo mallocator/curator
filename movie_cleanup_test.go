@@ -234,7 +234,7 @@ func TestWatchedPollQueuesMovies(t *testing.T) {
 		switch {
 		case r.URL.Path == "/Users":
 			json.NewEncoder(w).Encode([]map[string]string{{"Id": "u1", "Name": "mallox"}})
-		case strings.HasSuffix(r.URL.Path, "/Items") && r.URL.Query().Get("IncludeItemTypes") == "Movie":
+		case strings.HasSuffix(r.URL.Path, "/Items") && r.URL.Query().Get("IncludeItemTypes") == "Movie,Video":
 			json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{
 				{"Id": "m1", "Name": "Runner", "ProductionYear": 2026, "ProviderIds": map[string]string{"Tmdb": "1377237"},
 					"UserData": map[string]any{"LastPlayedDate": now.Add(-time.Hour).Format(time.RFC3339Nano)}},

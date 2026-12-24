@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ import (
 // fakeServers serves Jellyfin's played episodes and Plex's watched episodes from editable lists.
 type fakeServers struct {
 	mu       sync.Mutex
-	jellyfin []map[string]any // Items for user "mallox"
+	jellyfin []map[string]any // Items for user "mallox", served by their Type
 	plex     []map[string]any // Metadata of the one show section
 }
 
@@ -28,7 +29,14 @@ func (f *fakeServers) start(t *testing.T) (jf, px *httptest.Server) {
 		case r.URL.Path == "/Users":
 			json.NewEncoder(w).Encode([]map[string]string{{"Id": "u1", "Name": "mallox"}})
 		case strings.HasSuffix(r.URL.Path, "/Items"):
-			json.NewEncoder(w).Encode(map[string]any{"Items": f.jellyfin})
+			types := strings.Split(r.URL.Query().Get("IncludeItemTypes"), ",")
+			items := []map[string]any{}
+			for _, it := range f.jellyfin {
+				if slices.Contains(types, it["Type"].(string)) {
+					items = append(items, it)
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"Items": items})
 		default:
 			http.NotFound(w, r)
 		}
@@ -48,7 +56,7 @@ func (f *fakeServers) start(t *testing.T) (jf, px *httptest.Server) {
 }
 
 func jfEpisode(id, series string, s, e int, at time.Time) map[string]any {
-	return map[string]any{"Id": id, "Name": "Ep", "SeriesName": series, "ParentIndexNumber": s, "IndexNumber": e,
+	return map[string]any{"Id": id, "Type": "Episode", "Name": "Ep", "SeriesName": series, "ParentIndexNumber": s, "IndexNumber": e,
 		"UserData": map[string]any{"LastPlayedDate": at.UTC().Format("2006-01-02T15:04:05.0000000Z")}}
 }
 
@@ -244,24 +252,31 @@ func TestWatchedPollSeenFile(t *testing.T) {
 func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 	at := now.Add(-time.Hour)
-	jfMovie := func(id, title string) map[string]any {
-		return map[string]any{"Id": id, "Name": title, "UserData": map[string]any{"LastPlayedDate": at.Format(time.RFC3339Nano)}}
+	jfItem := func(itemType string) func(id, title string) map[string]any {
+		return func(id, title string) map[string]any {
+			return map[string]any{"Id": id, "Type": itemType, "Name": title,
+				"UserData": map[string]any{"LastPlayedDate": at.Format(time.RFC3339Nano)}}
+		}
 	}
+	jfItems := func(f *fakeServers) *[]map[string]any { return &f.jellyfin }
 	plexMovie := func(id, title string) map[string]any {
 		return map[string]any{"ratingKey": id, "type": "movie", "title": title, "lastViewedAt": at.Unix(), "viewCount": 1}
 	}
 	for _, server := range []struct {
-		name  string
-		movie func(id, title string) map[string]any
-		items func(f *fakeServers) *[]map[string]any
+		name, source string
+		item         func(id, title string) map[string]any
+		items        func(f *fakeServers) *[]map[string]any
+		movies       bool // an item with another title is a movie
 	}{
-		{"jellyfin", jfMovie, func(f *fakeServers) *[]map[string]any { return &f.jellyfin }},
-		{"plex", plexMovie, func(f *fakeServers) *[]map[string]any { return &f.plex }},
+		{"jellyfin Movie", "jellyfin", jfItem("Movie"), jfItems, true},
+		{"jellyfin Video", "jellyfin", jfItem("Video"), jfItems, true},
+		{"jellyfin Episode without a series", "jellyfin", jfItem("Episode"), jfItems, false},
+		{"plex", "plex", plexMovie, func(f *fakeServers) *[]map[string]any { return &f.plex }, true},
 	} {
 		for _, tc := range []struct {
 			name   string
 			users  []string
-			movies int // real movies watched along with the episode
+			others int // items with another title, watched along with the episode
 		}{
 			{"with MOVIE_DELETE_USERS", []string{"mallox"}, 1},
 			{"without MOVIE_DELETE_USERS", nil, 4}, // more than the burst limit of 3
@@ -273,9 +288,9 @@ func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
 				a.Config.MovieDeleteUsers = tc.users
 				a.WatchedPoll() // baseline
 
-				watched := []map[string]any{server.movie("e1", "Bake Off S17E01 1080p")}
-				for i := range tc.movies {
-					watched = append(watched, server.movie(fmt.Sprintf("m%d", i), fmt.Sprintf("Runner %c", 'A'+i)))
+				watched := []map[string]any{server.item("e1", "Bake Off S17E01 1080p")}
+				for i := range tc.others {
+					watched = append(watched, server.item(fmt.Sprintf("m%d", i), fmt.Sprintf("Runner %c", 'A'+i)))
 				}
 				f.mu.Lock()
 				*server.items(f) = watched
@@ -291,12 +306,12 @@ func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
 					}
 				}
 				if len(episodes) != 1 || episodes[0].Series != "Bake Off" || episodes[0].Season != 17 || episodes[0].Episode != 1 ||
-					!episodes[0].WatchedAt.Equal(at) || episodes[0].Source != server.name+"-poll" {
+					!episodes[0].WatchedAt.Equal(at) || episodes[0].Source != server.source+"-poll" {
 					t.Errorf("episodes queued: %+v, want Bake Off S17E01", episodes)
 				}
 				want := 0
-				if tc.users != nil {
-					want = tc.movies
+				if tc.users != nil && server.movies {
+					want = tc.others
 				}
 				if len(movies) != want {
 					t.Errorf("movies queued: %+v, want %d", movies, want)

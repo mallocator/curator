@@ -10,7 +10,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    No Tautulli needed. Every watched item is logged, and optionally gets a marker file in `OUTPUT_DIR`.
    A "movie" whose title is a release name (`Show S17E01 ...`) counts as that episode, from the webhooks and the
    watched poll, also without `MOVIE_DELETE_USERS`: loose episode files in a download folder show up as movies in
-   Jellyfin's mixed libraries and Plex movie libraries.
+   Jellyfin's mixed libraries and Plex movie libraries. So does a Jellyfin `Video`, or an `Episode` without a series,
+   with such a title.
    **Watched poll** (every `WATCHED_POLL_INTERVAL`): webhooks get lost (a client reports a wrong stop position, the
    container restarts), so curator also asks the servers which episodes are *marked* watched: every Jellyfin user,
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't
