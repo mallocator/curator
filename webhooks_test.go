@@ -221,24 +221,29 @@ func TestDottedTitleEndingInEpisodeIsQueued(t *testing.T) {
 			return plexRequest(t, fmt.Sprintf(`{"event":"media.scrobble","Metadata":{"type":"movie","title":%q}}`, title))
 		},
 	}
-	for title, episode := range map[string]bool{
-		"Futurama.S14E01": true,
-		"Futurama.14x01":  true,
-		"Mr. Nobody":      false,
-		"Vol.2":           false,
+	for title, want := range map[string]string{
+		"Futurama.S14E01":      "Futurama S14E01",
+		"Futurama.14x01":       "Futurama S14E01",
+		"One.Piece.S21E1085":   "One Piece S21E1085",
+		"One Piece - 21x1085":  "One Piece S21E1085",
+		"MythBusters.S2009E05": "MythBusters S2009E05",
+		"MythBusters.2009x05":  "MythBusters S2009E05",
+		"Mr. Nobody":           "",
+		"Vol.2":                "",
+		"Snatch.1920x1080":     "",
 	} {
 		for source, request := range requests {
 			a := newTestApp(t)
 			a.Routes().ServeHTTP(httptest.NewRecorder(), request(title))
 			items := a.Queue.Items()
-			if !episode {
+			if want == "" {
 				if len(items) != 0 {
 					t.Errorf("%s: movie %q was queued: %+v", source, title, items)
 				}
 				continue
 			}
-			if len(items) != 1 || items[0].Series != "Futurama" || items[0].Season != 14 || items[0].Episode != 1 {
-				t.Errorf("%s: %q queued %+v, want Futurama S14E01", source, title, items)
+			if len(items) != 1 || fmt.Sprintf("%s S%02dE%02d", items[0].Series, items[0].Season, items[0].Episode) != want {
+				t.Errorf("%s: %q queued %+v, want %s", source, title, items, want)
 			}
 		}
 	}

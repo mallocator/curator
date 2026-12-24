@@ -19,8 +19,17 @@ import (
 
 var videoExts = []string{".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".wmv"}
 
+// Season and episode numbers in names. A season can be a year ("S2009E05"). "2009x05" then takes two episode digits
+// only: "1920x800" is a resolution, "2009x264" a year and a codec.
+const (
+	yearNumber    = `(?:19|20)\d{2}`
+	seasonNumber  = `(?:` + yearNumber + `|\d{1,2})`
+	episodeNumber = `\d{1,4}`
+	crossNumber   = `(?:\d{1,2}x\d{2,4}|` + yearNumber + `x\d{2})`
+)
+
 // episodeToken finds "s14e10" / "s14.e10" / "14x10" in a normalized (lowercase, space-separated) name.
-var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(\d{1,2})\s?e(\d{1,3})|(\d{1,2})x(\d{2,3}))(?:\s|e\d|$)`)
+var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(` + seasonNumber + `)\s?e(` + episodeNumber + `)|(` + crossNumber + `))(?:\s|e\d|$)`)
 
 // parseRelease splits a release file name into the show name (lowercase, space-separated), season and episode.
 func parseRelease(name string) (show string, season, episode int, ok bool) {
@@ -47,7 +56,7 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 	}
 	s, e := sub(1), sub(2)
 	if s == "" {
-		s, e = sub(3), sub(4)
+		s, e, _ = strings.Cut(sub(3), "x")
 	}
 	season, _ = strconv.Atoi(s)
 	episode, _ = strconv.Atoi(e)
@@ -55,7 +64,7 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 }
 
 // releaseToken finds the episode token in an unnormalized release name, for releaseShowName.
-var releaseToken = regexp.MustCompile(`(?i)[\s._-]+(?:s\d{1,2}[\s._]?e\d{1,3}|\d{1,2}x\d{2,3})(?:[\s._-]|e\d|$)`)
+var releaseToken = regexp.MustCompile(`(?i)[\s._-]+(?:s` + seasonNumber + `[\s._]?e` + episodeNumber + `|` + crossNumber + `)(?:[\s._-]|e\d|$)`)
 
 // trailingYear matches a release year after a show name ("Bad Monkey 2024").
 var trailingYear = regexp.MustCompile(`\s+\(?((?:19|20)\d{2})\)?$`)
@@ -102,11 +111,13 @@ func releaseYear(release, want string) (year int, ok bool) {
 }
 
 // What may follow the show name and year in a folder name. The first detail must be one that can't be part of a show
-// name: "web" there would take "Dark Web" for "Dark".
+// name: "web" there would take "Dark Web" for "Dark". A bare year after "Season" or a dash can be the release year, so
+// only "S2009" is a season.
 const (
 	folderSep    = `[\s._\-\[\](){}]+`
 	folderCodec  = `(?:[xh][. ]?26[45]|hevc|avc|av1|xvid)`
-	folderMarker = `(?:s\d{1,2}(?:[\s._]?e\d{1,3})?(?:-[se]?\d{1,3})?|(?:seasons?|series)[\s._-]*\d{1,2}(?:-\d{1,2})?|\d{3,4}p|4k|uhd|blu-?ray|web-?dl|` +
+	folderMarker = `(?:s` + seasonNumber + `(?:[\s._]?e` + episodeNumber + `)?(?:-(?:s` + seasonNumber + `|e` + episodeNumber + `|\d{1,3}))?|` +
+		`(?:seasons?|series)[\s._-]*\d{1,2}(?:-\d{1,2})?|\d{3,4}p|4k|uhd|blu-?ray|web-?dl|` +
 		`webrip|hdtv|` + folderCodec + `|(?:tvdb|tmdb)(?:id)?[-=\s]?\d+|imdb(?:id)?[-=\s]?tt\d+)`
 	folderDetail = `(?:` + folderMarker + `|web|bdrip|brrip|dvdrip|hdrip|remux|proper|repack|internal|complete|` +
 		`hdr(?:10)?(?:\+|plus)?|dv|dovi|sdr|(?:8|10)-?bit|amzn|nf|dsnp|hmax|hulu|atvp|pcok|multi|` +
@@ -177,7 +188,7 @@ func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, u
 var (
 	sampleFolder = regexp.MustCompile(`(?i)^samples?$`)
 	// sampleName matches a file name with the word "sample" after the episode number; before it, it is the show's.
-	sampleName = regexp.MustCompile(`(?i)(?:s\d{1,2}[\W_]*e\d{1,3}|\d{1,2}x\d{2,3}).*[\W_]samples?(?:[\W_]|$)`)
+	sampleName = regexp.MustCompile(`(?i)(?:s` + seasonNumber + `[\W_]*e` + episodeNumber + `|` + crossNumber + `).*[\W_]samples?(?:[\W_]|$)`)
 )
 
 // splitSamples separates an episode's videos from their samples. A video in a "Sample" folder is one, unless the show

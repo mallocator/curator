@@ -24,6 +24,12 @@ func TestParseRelease(t *testing.T) {
 		{"Hells.Kitchen.US.S25E01.1080p.HEVC.x265-MeGusta.mkv", "hellskitchenus", 25, 1},
 		{"Futurama - 1x01 - Space Pilot 3000.avi", "futurama", 1, 1},
 		{"Family.Guy.S25E00.Happy.Hell-o-ween.1080p.WEB.H264-RVKD[EZTVx.to].mkv", "familyguy", 25, 0},
+		{"One.Piece.S21E1085.1080p.WEB.mkv", "onepiece", 21, 1085},
+		{"One.Piece.S21E1085E1086.1080p.WEB.mkv", "onepiece", 21, 1085},
+		{"One Piece - 21x1085 - x.mkv", "onepiece", 21, 1085},
+		{"MythBusters.S2009E05.1080p.WEB.mkv", "mythbusters", 2009, 5},
+		{"MythBusters - 2009x05 - x.mkv", "mythbusters", 2009, 5},
+		{"One.Piece.1920x1080.S21E1085.mkv", "onepiece1920x1080", 21, 1085},
 	}
 	for _, c := range cases {
 		show, s, e, ok := parseRelease(c.name)
@@ -31,8 +37,63 @@ func TestParseRelease(t *testing.T) {
 			t.Errorf("parseRelease(%q) = %q %d %d %v, want %q %d %d", c.name, show, s, e, ok, c.show, c.season, c.epnum)
 		}
 	}
-	if _, _, _, ok := parseRelease("Coyote vs Acme 2026 2160p iT WEB-DL.mkv"); ok {
-		t.Error("a movie must not parse as an episode")
+	for _, name := range []string{
+		"Coyote vs Acme 2026 2160p iT WEB-DL.mkv",
+		"Snatch 1920x1080.mkv",
+		"Snatch.1920x800.x264.mkv",
+		"Snatch 2048x858.mkv",
+		"Snatch.720x480.mkv",
+		"Snatch.2000x264.mkv", // a year and a codec
+	} {
+		if show, s, e, ok := parseRelease(name); ok {
+			t.Errorf("movie %q was read as %q season %d episode %d", name, show, s, e)
+		}
+		if got := releaseShowName(name); got != name {
+			t.Errorf("releaseShowName(%q) = %q, want it unchanged", name, got)
+		}
+	}
+}
+
+func TestLongNumbersFoundByName(t *testing.T) {
+	names := []string{
+		"One.Piece.S21E108.1080p.mkv", "One.Piece.S21E1085.1080p.mkv", "One Piece - 21x1085 - x.mkv",
+		"One Piece S21E1085 1080p/S21E1085.mkv", "MythBusters.S2009E05.1080p.mkv", "MythBusters.S20E09.1080p.mkv",
+		"MythBusters - 2009x05 - x.mkv", "MythBusters S2009/S2009E05.mkv",
+	}
+	for _, tc := range []struct {
+		show            string
+		season, episode int
+		deleted         []int
+	}{
+		{"One Piece", 21, 1085, []int{1, 2, 3}},
+		{"One Piece", 21, 108, []int{0}},
+		{"MythBusters", 2009, 5, []int{4, 6, 7}},
+		{"MythBusters", 20, 9, []int{5}},
+	} {
+		a, dl := nameRuleApp(t)
+		a.Config.DeleteShows = []string{"One Piece", "MythBusters"}
+		for _, name := range names {
+			writeTestFile(t, filepath.Join(dl, name), "x")
+		}
+		watch(a, tc.show, tc.season, tc.episode, 25*time.Hour)
+		a.ProcessDue()
+		for i, name := range names {
+			_, err := os.Stat(filepath.Join(dl, name))
+			if deleted := os.IsNotExist(err); deleted != slices.Contains(tc.deleted, i) {
+				t.Errorf("%s S%dE%d watched: %s deleted: %v", tc.show, tc.season, tc.episode, name, deleted)
+			}
+		}
+	}
+}
+
+func TestSampleOfYearSeason(t *testing.T) {
+	dir := t.TempDir()
+	episode, sample := filepath.Join(dir, "MythBusters.S2009E05.mkv"), filepath.Join(dir, "MythBusters.S2009E05.sample.mkv")
+	writeTestFile(t, episode, "the whole episode")
+	writeTestFile(t, sample, "s")
+	episodes, samples := splitSamples(PendingItem{Series: "MythBusters", Season: 2009, Episode: 5}, []string{episode, sample})
+	if !slices.Equal(episodes, []string{episode}) || !slices.Equal(samples, []string{sample}) {
+		t.Errorf("episodes %v, samples %v", episodes, samples)
 	}
 }
 
@@ -73,23 +134,31 @@ func TestFindEpisodeFilesByFolder(t *testing.T) {
 		"Dark {imdb-tt5753856}":   true,
 		"Dark.S01.2160p.NF.WEB-DL.DDP5.1.Atmos.HDR.H.265-NTb": true,
 		"Dark.S01.1080p.WEB.h264-CAKES[EZTVx.to]":             true,
-		"Dark Matter S01":          false,
-		"Dark Matter (2024)":       false,
-		"Dark.Matter.2024.S01":     false,
-		"Dark 2017 Matter S01":     false,
-		"Dark Web S01":             false,
-		"Darks 01":                 false,
-		"Dark S01mething":          false,
-		"Darkness":                 false,
-		"Dark S01 22":              false,
-		"Dark S01 Matter":          false,
-		"Dark S01-Matter":          false,
-		"Dark S01 1080p Matter":    false,
-		"Dark.S01.x265-GRP Matter": false,
-		"Dark IMDb Originals S01":  false,
-		"Dark IMDb":                false,
-		"Dark TVDB S01":            false,
-		"Dark S01 (2024)":          false, // a year here is not compared with the show's, so the file stays
+		"Dark S21E1085 1080p":                                 true,
+		"Dark S21E1085-E1090":                                 true,
+		"Dark S2009-S2011":                                    true,
+		"Dark S2009E05-E06":                                   true,
+		"Dark Matter S01":                                     false,
+		"Dark Matter (2024)":                                  false,
+		"Dark.Matter.2024.S01":                                false,
+		"Dark 2017 Matter S01":                                false,
+		"Dark Web S01":                                        false,
+		"Darks 01":                                            false,
+		"Dark S01mething":                                     false,
+		"Darkness":                                            false,
+		"Dark S01 22":                                         false,
+		"Dark S01 Matter":                                     false,
+		"Dark S01-Matter":                                     false,
+		"Dark S01 1080p Matter":                               false,
+		"Dark.S01.x265-GRP Matter":                            false,
+		"Dark IMDb Originals S01":                             false,
+		"Dark IMDb":                                           false,
+		"Dark TVDB S01":                                       false,
+		"Dark S01 (2024)":                                     false, // a year here is not compared with the show's, so the file stays
+		"Dark S01-2017":                                       false,
+		"Dark S01E01-2017":                                    false,
+		"Dark Season 1-2017":                                  false,
+		"Dark Season 2017":                                    false, // or a show called "Dark Season" from 2017
 	} {
 		dir := t.TempDir()
 		file := filepath.Join(dir, folder, "S01E02.mkv")
