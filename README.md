@@ -211,7 +211,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    is an issue comment; the issue is resolved when the new version is in the archive, or for a movie that stays in Radarr
    when its better file is imported. A download that isn't there after 3 days is given up for another search. When Seerr
    doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
-   restores Radarr; closing the issue stops it too. A movie it added is removed from Radarr again with its import
+   restores Radarr (once Seerr has taken the comment that says so); closing the issue stops it too. A movie it added is removed from Radarr again with its import
    exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie. When Jellyfin can't say which versions exist, nothing is grabbed.
    Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
@@ -228,6 +228,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
     for a release better than the best version there is now; for an episode, the file that is there now counts as the bad
     one, and the releases tried before are not taken again. An issue that stayed open after curator gave up or had
     nothing to do doesn't start again: close it, wait one `SEERR_UPGRADE_INTERVAL`, then reopen it.
+
+    With `DRY_RUN` on, each issue is logged once a day at most, and the time doesn't count towards `SEERR_UPGRADE_DAYS`.
 
 **The archive is never touched.** Every deletion (Sonarr episode files, files found by name, the torrent sweep,
 download health) first checks the path: it must be below `DELETE_ROOTS` (default `/downloads`) and outside

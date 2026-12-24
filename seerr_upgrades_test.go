@@ -582,14 +582,106 @@ func TestSeerrUpgradeDryRunLeavesRadarrAlone(t *testing.T) {
 	env.exclusions = []map[string]any{{"id": 16, "tmdbId": 754}}
 	env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
 
+	logs := captureLog(t)
 	a.SeerrUpgrades()
-	if title := a.seerrUpgradeLog().items[5].Title; title != "Face/Off (1997)" {
-		t.Errorf("title %q", title)
+	if !strings.Contains(logs.String(), "would search a better version of Face/Off (1997)") {
+		t.Errorf("logged %s", logs)
 	}
 	*now = now.Add(15 * 24 * time.Hour)
 	a.SeerrUpgrades()
 	if len(env.writes) != 0 || len(env.comments) != 0 {
 		t.Errorf("dry run sent %v, commented %v", env.writes, env.comments)
+	}
+}
+
+// A dry run doesn't use up SEERR_UPGRADE_DAYS, whether it saw the issue first or came in the middle of the search.
+func TestSeerrUpgradeDryRunDoesNotCount(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		t.Run(fmt.Sprintf("search started before: %v", started), func(t *testing.T) {
+			env, srv := newFakeUpgradeEnv(t)
+			a, now := newUpgradeApp(t, srv.URL)
+			env.issues = []map[string]any{videoIssue(5, 754, 2)}
+			if started {
+				a.SeerrUpgrades() // nothing better yet
+				*now = now.Add(24 * time.Hour)
+			}
+			env.releases = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}
+			a.Config.DryRun = true
+			logs := captureLog(t)
+			for range 15 * 4 { // 15 days
+				a.SeerrUpgrades()
+				*now = now.Add(6 * time.Hour)
+			}
+			if n := strings.Count(logs.String(), "[dry run] Seerr upgrades: would search"); n != 15 {
+				t.Errorf("logged %d times in 15 days, want once a day", n)
+			}
+			if len(env.grabbed) != 0 {
+				t.Fatalf("dry run grabbed %v", env.grabbed)
+			}
+			a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil // changing DRY_RUN takes a restart
+			a.Config.DryRun = false
+			a.SeerrUpgrades()
+			if len(env.grabbed) != 1 {
+				t.Errorf("first run after the dry run: grabbed %v comments %v", env.grabbed, env.comments)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeDryRunLogsOnceADay(t *testing.T) {
+	quiet := func(t *testing.T, a *App, want string) {
+		t.Helper()
+		a.Config.DryRun = true
+		logs := captureLog(t)
+		for range 3 {
+			a.SeerrUpgrades()
+		}
+		if n := strings.Count(logs.String(), "[dry run]"); n != 1 || !strings.Contains(logs.String(), want) {
+			t.Errorf("want %q once, logged:\n%s", want, logs)
+		}
+	}
+	t.Run("download", func(t *testing.T) {
+		_, a, _ := grabForRadarrMovie(t, nil, 2)
+		quiet(t, a, "would check the download")
+	})
+	t.Run("removal", func(t *testing.T) {
+		_, a, _ := endSearch(t, true, http.StatusServiceUnavailable)
+		quiet(t, a, "would remove")
+	})
+	t.Run("episode", func(t *testing.T) {
+		_, a, _ := newEpisodeEnv(t)
+		quiet(t, a, "would handle issue")
+	})
+	t.Run("archived movie", func(t *testing.T) {
+		env, srv := newFakeUpgradeEnv(t)
+		a, now := newUpgradeApp(t, srv.URL)
+		env.issues = []map[string]any{videoIssue(5, 754, 2)}
+		m := radarrFile(1080, 8, *now)
+		m["movieFile"].(map[string]any)["path"] = "/archive/movies/Face Off.mkv"
+		env.movies[1404] = m
+		quiet(t, a, "would decline issue")
+	})
+}
+
+// Without the last comment nobody would know that curator stopped looking.
+func TestSeerrUpgradeRetriesLastComment(t *testing.T) {
+	env, srv := newFakeUpgradeEnv(t)
+	a, now := newUpgradeApp(t, srv.URL)
+	env.issues = []map[string]any{videoIssue(5, 754, 2)}
+	a.SeerrUpgrades()
+	*now = now.Add(15 * 24 * time.Hour)
+	env.fail = map[string]int{"POST /api/v1/issue/5/comment": http.StatusInternalServerError}
+	a.SeerrUpgrades()
+	if st := a.seerrUpgradeLog().items[5].Stage; st != "searching" || len(env.deleted) != 0 {
+		t.Fatalf("comment refused: stage %q, deleted %v", st, env.deleted)
+	}
+	env.fail = nil
+	for range 3 {
+		*now = now.Add(15 * time.Minute)
+		a.SeerrUpgrades()
+	}
+	if len(env.comments) != 2 || !strings.Contains(env.comments[1], "stopped looking") || len(env.deleted) != 1 {
+		t.Errorf("comments %v deleted %v, want one last comment and the movie removed", env.comments, env.deleted)
 	}
 }
 

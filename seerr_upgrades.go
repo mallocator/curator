@@ -218,6 +218,7 @@ type seerrUpgradeRecord struct {
 	Release    string    `json:"release,omitempty"`
 	Told       bool      `json:"told,omitempty"` // "nothing better yet" was commented
 	Finished   time.Time `json:"finished,omitzero"`
+	Paused     time.Time `json:"paused,omitzero"` // since when a dry run has kept curator from working on it
 
 	Kept     *keptMovie       `json:"kept,omitempty"`     // set at the grab for a movie that isn't marked for the archive
 	Reported *reportedEpisode `json:"reported,omitempty"` // episodes only (seerr_episodes.go)
@@ -235,20 +236,44 @@ type seerrUpgradeLog struct {
 	mu    sync.Mutex
 	path  string
 	items map[int]*seerrUpgradeRecord
+
+	dryRunLogged map[int]time.Time // issue -> when a dry run last logged what it would do
 }
 
 func (l *seerrUpgradeLog) save() { writeState("Seerr upgrades", l.path, l.items) }
 
 func (a *App) seerrUpgradeLog() *seerrUpgradeLog {
 	a.seerrUpgradesOnce.Do(func() {
-		l := &seerrUpgradeLog{path: a.Config.SeerrUpgradeStateFile, items: map[int]*seerrUpgradeRecord{}}
+		l := &seerrUpgradeLog{path: a.Config.SeerrUpgradeStateFile, items: map[int]*seerrUpgradeRecord{}, dryRunLogged: map[int]time.Time{}}
 		readState("Seerr upgrades", l.path, &l.items)
 		a.seerrUpgrades = l
 	})
 	return a.seerrUpgrades
 }
 
+// pause keeps the time a dry run takes out of SEERR_UPGRADE_DAYS.
+func (rec *seerrUpgradeRecord) pause(dryRun bool, now time.Time) {
+	switch {
+	case dryRun && rec.Paused.IsZero():
+		rec.Paused = now
+	case !dryRun && !rec.Paused.IsZero():
+		rec.Started, rec.Paused = rec.Started.Add(now.Sub(rec.Paused)), time.Time{}
+	}
+}
+
+func (l *seerrUpgradeLog) loggedToday(id int, now time.Time) bool {
+	at, ok := l.dryRunLogged[id]
+	return ok && now.Sub(at) < 24*time.Hour
+}
+
+// logDryRun logs what a dry run would do about an issue; SeerrUpgrades then leaves that issue alone for a day.
+func (a *App) logDryRun(id int, format string, args ...any) {
+	log.Printf("[dry run] "+format, args...)
+	a.seerrUpgradeLog().dryRunLogged[id] = a.now()
+}
+
 // SeerrUpgrades handles Video issues on movies (see the top of this file) and episodes (seerr_episodes.go). Runs every SEERR_UPGRADE_INTERVAL.
+// A dry run logs each issue at most once a day (again after a restart) and saves no progress on it.
 func (a *App) SeerrUpgrades() {
 	if a.Seerr == nil || (a.Radarr == nil && a.Sonarr == nil) {
 		return
@@ -272,6 +297,12 @@ func (a *App) SeerrUpgrades() {
 			log.Printf("Seerr upgrades: issue %d (%s) was reopened; starting over", is.ID, rec.Title)
 			l.items[is.ID] = rec.reopened(a.now())
 		}
+		if rec := l.items[is.ID]; rec != nil {
+			rec.pause(a.Config.DryRun, a.now())
+		}
+		if a.Config.DryRun && l.loggedToday(is.ID, a.now()) {
+			continue
+		}
 		if is.Media.MediaType == "tv" && a.Sonarr != nil {
 			a.seerrEpisodeIssue(is, l)
 			continue
@@ -282,7 +313,12 @@ func (a *App) SeerrUpgrades() {
 		rec := l.items[is.ID]
 		if rec == nil {
 			rec = &seerrUpgradeRecord{Tmdb: is.Media.TmdbID, Stage: "searching", Started: a.now()}
-			l.items[is.ID] = rec
+			if !a.Config.DryRun {
+				l.items[is.ID] = rec
+			}
+		} else if a.Config.DryRun {
+			c := *rec // what a dry run finds out isn't kept
+			rec = &c
 		}
 		switch rec.Stage {
 		case "searching":
@@ -307,7 +343,7 @@ func (a *App) SeerrUpgrades() {
 	// after the searches, so a new issue for the same movie takes it over first
 	for id, rec := range l.items {
 		if rec.Remove && a.Radarr != nil {
-			a.seerrUpgradeRestore(rec, l)
+			a.seerrUpgradeRestore(id, rec, l)
 		}
 		// an issue still open keeps its entry, or it would start all over
 		if !open[id] && !rec.Remove && !rec.Finished.IsZero() && a.now().Sub(rec.Finished) > seerrUpgradeKeep {
@@ -333,15 +369,15 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 	if !rec.LastSearch.IsZero() && a.now().Sub(rec.LastSearch) < 24*time.Hour {
 		return
 	}
-	if a.Config.SeerrUpgradeDays > 0 && a.now().Sub(rec.Started) > time.Duration(a.Config.SeerrUpgradeDays)*24*time.Hour {
+	if !a.Config.DryRun && a.Config.SeerrUpgradeDays > 0 && a.now().Sub(rec.Started) > time.Duration(a.Config.SeerrUpgradeDays)*24*time.Hour {
 		title := rec.Title
 		if title == "" { // Radarr never got as far as naming it
 			title = "this movie"
 		}
-		a.seerrComment(is.ID, fmt.Sprintf("No better version of %s turned up in %d days, so I stopped looking. Report a new Video issue to try again.", title, a.Config.SeerrUpgradeDays))
-		rec.Remove = rec.Added
-		rec.Stage, rec.Finished = "gave_up", a.now()
-		metrics.Inc("curator_actions_total", "action", "seerr_upgrade_gave_up")
+		if a.finishEpisode(is, rec, "gave_up", fmt.Sprintf("No better version of %s turned up in %d days, so I stopped looking. Report a new Video issue to try again.", title, a.Config.SeerrUpgradeDays)) {
+			rec.Remove = rec.Added
+			metrics.Inc("curator_actions_total", "action", "seerr_upgrade_gave_up")
+		}
 		return
 	}
 	m, added, err := a.radarrMovieFor(is)
@@ -375,12 +411,12 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		log.Printf("Seerr upgrades: %s: %v (trying again next run)", rec.Title, err)
 		return
 	}
-	last := rec.LastSearch
-	rec.LastSearch = a.now()
 	if a.Config.DryRun {
-		log.Printf("[dry run] Seerr upgrades: would search a better version of %s (have %d version(s))", rec.Title, len(have))
+		a.logDryRun(is.ID, "Seerr upgrades: would search a better version of %s (have %d version(s))", rec.Title, len(have))
 		return
 	}
+	last := rec.LastSearch
+	rec.LastSearch = a.now()
 	rs, err := a.Radarr.Releases(fmt.Sprintf("movieId=%d", m.ID))
 	if err != nil {
 		log.Printf("Seerr upgrades: %s: search: %v", rec.Title, err)
@@ -424,7 +460,7 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 // declineArchived ends the work on a movie whose file in Radarr is in the archive.
 func (a *App) declineArchived(is seerrIssue, rec *seerrUpgradeRecord) {
 	if a.Config.DryRun {
-		log.Printf("[dry run] Seerr upgrades: would decline issue %d: %s is in the archive", is.ID, rec.Title)
+		a.logDryRun(is.ID, "Seerr upgrades: would decline issue %d: %s is in the archive", is.ID, rec.Title)
 		return
 	}
 	if a.finishEpisode(is, rec, "declined", fmt.Sprintf("%s is in the archive, which I never change. Nothing was changed.", rec.Title)) {
@@ -478,7 +514,7 @@ func (a *App) seerrResolve(is seerrIssue, rec *seerrUpgradeRecord, action, msg s
 // file and stays there.
 func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) {
 	if a.Config.DryRun {
-		log.Printf("[dry run] Seerr upgrades: would check the download of %s for issue %d", rec.Title, is.ID)
+		a.logDryRun(is.ID, "Seerr upgrades: would check the download of %s for issue %d", rec.Title, is.ID)
 		return
 	}
 	finish := func(msg string) {
@@ -653,7 +689,7 @@ func (a *App) seerrUpgradeTargets(is seerrIssue) (int, string, []int, error) {
 
 // seerrUpgradeRestore removes a movie curator added (and nothing was grabbed for) and restores its import exclusion.
 // Until Radarr confirms, rec stays marked and the next run tries again. Another issue working on the movie takes it over.
-func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
+func (a *App) seerrUpgradeRestore(issue int, rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
 	for id, o := range l.items {
 		if o.RadarrID == rec.RadarrID && (o.Stage == "searching" || o.Stage == "grabbed") {
 			log.Printf("Seerr upgrades: %s stays in Radarr for issue %d", rec.Title, id)
@@ -662,7 +698,9 @@ func (a *App) seerrUpgradeRestore(rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
 		}
 	}
 	if a.Config.DryRun {
-		log.Printf("[dry run] Seerr upgrades: would remove %s from Radarr again", rec.Title)
+		if !l.loggedToday(issue, a.now()) {
+			a.logDryRun(issue, "Seerr upgrades: would remove %s from Radarr again", rec.Title)
+		}
 		return
 	}
 	err := a.Radarr.do("DELETE", fmt.Sprintf("/api/v3/movie/%d?deleteFiles=false&addImportExclusion=true", rec.RadarrID), nil, nil)

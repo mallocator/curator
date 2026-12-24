@@ -52,7 +52,7 @@ func (a *App) seerrEpisodeIssue(is seerrIssue, l *seerrUpgradeLog) {
 		return
 	}
 	if a.Config.DryRun {
-		log.Printf("[dry run] Seerr episodes: would handle issue %d (tmdb %d, S%02dE%02d)", is.ID, is.Media.TmdbID, is.Season, is.Episode)
+		a.logDryRun(is.ID, "Seerr episodes: would handle issue %d (tmdb %d, S%02dE%02d)", is.ID, is.Media.TmdbID, is.Season, is.Episode)
 		return
 	}
 	if rec == nil {

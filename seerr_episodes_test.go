@@ -203,6 +203,20 @@ func TestSeerrEpisodeGivesUpOnce(t *testing.T) {
 	}
 }
 
+func TestSeerrEpisodeDryRunDoesNotCount(t *testing.T) {
+	env, a, now := newEpisodeEnv(t)
+	a.SeerrUpgrades()
+	a.Config.DryRun = true
+	a.SeerrUpgrades()
+	*now = now.Add(15 * 24 * time.Hour)
+	a.Config.DryRun = false
+	a.SeerrUpgrades()
+	env.want(t, "after the dry run", []string{"9"}, nil, nil, "Looking")
+	if env.searches != 1 {
+		t.Errorf("%d searches after the dry run, want 1", env.searches)
+	}
+}
+
 func TestSeerrEpisodeNothingToReplace(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup func(*episodeEnv)
