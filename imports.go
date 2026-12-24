@@ -184,14 +184,14 @@ func (a *App) CheckImports() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	gauges := map[string]float64{}
-	low := map[string]float64{"sonarr": 0, "radarr": 0}
+	low := map[string]map[string]bool{"sonarr": {}, "radarr": {}} // app -> file keys: a double episode's file comes twice
 	for _, f := range files {
 		mbm := f.mbPerMin()
 		app := strings.ToLower(f.App)
 		if mbm > 0 {
 			gauges[series("curator_recent_import_mb_per_minute", "app", app, "item", f.Name, "group", f.Group)] = mbm
 			if a.Config.ImportMinMBPerMin > 0 && mbm < a.Config.ImportMinMBPerMin {
-				low[app]++
+				low[app][f.Key] = true
 			}
 			if _, done := g.Files[f.Key]; !done && f.Group != "" {
 				k := strings.ToLower(f.Group)
@@ -211,7 +211,7 @@ func (a *App) CheckImports() {
 		}
 	}
 	for k, v := range low {
-		gauges[series("curator_recent_imports_below_floor", "app", k)] = v
+		gauges[series("curator_recent_imports_below_floor", "app", k)] = float64(len(v))
 	}
 	for grp, v := range g.Groups {
 		if len(v) >= 3 {

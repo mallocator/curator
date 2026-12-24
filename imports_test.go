@@ -148,6 +148,48 @@ func TestCheckImportsOfOlderEpisodes(t *testing.T) {
 	}
 }
 
+// newSonarrImportsApp is an app at now with a two-week upgrade window, a 12 MB/min floor and Sonarr at url.
+func newSonarrImportsApp(t *testing.T, now time.Time, url string) *App {
+	t.Helper()
+	a := newTestApp(t)
+	a.Now = func() time.Time { return now }
+	a.Config.UpgradeWindow, a.Config.ImportMinMBPerMin = 14*24*time.Hour, 12
+	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
+	a.Sonarr = NewSonarr(url, "k")
+	return a
+}
+
+// Sonarr's history has one import event per episode of a double episode's file: each episode has its measured series,
+// the file counts once as below the floor.
+func TestCheckImportsCountsDoubleEpisodeOnce(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	file := func(id int) map[string]any {
+		return map[string]any{"id": id, "size": 300 << 20, "dateAdded": now.Add(-time.Hour).Format(time.RFC3339), "releaseGroup": "Double",
+			"mediaInfo": map[string]any{"runTime": "1:00:00", "resolution": "1920x1080"}}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"/api/v3/history/since": []any{importEvent(1, 100, "D", "qBittorrent"), importEvent(2, 100, "D", "qBittorrent"),
+				importEvent(3, 101, "E", "qBittorrent")},
+			"/api/v3/episodefile": []any{file(100), file(101)},
+		}[r.URL.Path])
+	}))
+	defer srv.Close()
+	a := newSonarrImportsApp(t, now, srv.URL)
+	a.CheckImports()
+	var out strings.Builder
+	metrics.Write(&out)
+	for _, want := range []string{
+		`curator_recent_imports_below_floor{app="sonarr"} 2`,
+		`curator_recent_import_mb_per_minute{app="sonarr",item="Show S01E01",group="Double"} 5`,
+		`curator_recent_import_mb_per_minute{app="sonarr",item="Show S01E02",group="Double"} 5`,
+	} {
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("metrics lack %s", want)
+		}
+	}
+}
+
 // A mislabeled movie's own grab is marked failed, never another one of the same movie.
 func TestCheckImportsOfMislabeledMovies(t *testing.T) {
 	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
@@ -246,11 +288,7 @@ func TestCheckImportsAndStarvedGroups(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	a := newTestApp(t)
-	a.Now = func() time.Time { return now }
-	a.Config.UpgradeWindow, a.Config.ImportMinMBPerMin = 14*24*time.Hour, 12
-	a.Config.GroupStatsFile = filepath.Join(t.TempDir(), "groups.json")
-	a.Sonarr = NewSonarr(srv.URL, "k")
+	a := newSonarrImportsApp(t, now, srv.URL)
 	a.CheckImports()
 	a.CheckImports() // each file counts once, each mislabeled file is flagged once
 	if strings.Join(failed, ",") != "9" {

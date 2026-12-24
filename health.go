@@ -273,14 +273,21 @@ func (a *App) CheckDownloads() {
 			log.Printf("Downloads (%s): %v", app.name, err)
 			continue
 		}
+		// Sonarr has one entry per episode of a season pack: the first one that needs action settles its download.
+		// Entries that need nothing don't, as their states can differ; those without a download ID always need nothing.
+		settled := map[string]bool{}
 		for _, q := range items {
 			hash := strings.ToLower(q.DownloadID)
+			if settled[hash] {
+				continue
+			}
 			t, known := byHash[hash]
 			act := decideDownload(q, t, known, idle[hash], a.Config)
 			if act.kind == downloadSkip {
 				continue
 			}
 			if err := a.deletable(t.SavePath); err != nil {
+				settled[hash] = true
 				log.Printf("Downloads (%s): refusing to reject %s: %v", app.name, q.Title, err)
 				continue
 			}
@@ -296,6 +303,7 @@ func (a *App) CheckDownloads() {
 				log.Printf("Downloads: limit of %d removals reached, the rest waits for the next run", a.Config.SweepMaxRemove)
 				return
 			}
+			settled[hash] = true // also when it fails: the next run tries again
 			if a.applyDownload(app.name, app.arr, q, act) {
 				removed++
 			}

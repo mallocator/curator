@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,18 @@ type fakeQueue struct {
 	commands []map[string]any // POST /api/v3/command bodies
 	imported []string         // download IDs the history has an import for
 	noHist   bool             // the history request fails
+}
+
+// drop takes a queue item's download off the queue with all its entries, as Sonarr stops tracking it, and reports
+// whether the item was still there.
+func (f *fakeQueue) drop(id string) bool {
+	i := slices.IndexFunc(f.items, func(q map[string]any) bool { return fmt.Sprint(q["id"]) == id })
+	if i < 0 {
+		return false
+	}
+	download := f.items[i]["downloadId"]
+	f.items = slices.DeleteFunc(slices.Clone(f.items), func(q map[string]any) bool { return q["downloadId"] == download })
+	return true
 }
 
 func newFakeQueue(t *testing.T, items []map[string]any) (*fakeQueue, *httptest.Server) {
@@ -50,6 +63,9 @@ func newFakeQueue(t *testing.T, items []map[string]any) (*fakeQueue, *httptest.S
 				f.removed = append(f.removed, id)
 			default:
 				t.Errorf("queue delete query %s", r.URL.RawQuery)
+			}
+			if !f.drop(id) {
+				http.NotFound(w, r)
 			}
 		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodPost:
 			var c map[string]any
@@ -102,6 +118,7 @@ func TestCheckDownloadsRejectsFakesAndStalled(t *testing.T) {
 	a.Sonarr = NewSonarr(ssrv.URL, "k")
 	a.Radarr = NewArr(rsrv.URL, "k")
 	watchDownloads(a, 14*time.Hour)
+	sonarrItems, radarrItems := fs.items, fr.items
 	a.CheckDownloads()
 	sort.Strings(fs.rejected)
 	if strings.Join(fs.rejected, ",") != "1,2,6" || strings.Join(fr.rejected, ",") != "9" {
@@ -109,6 +126,7 @@ func TestCheckDownloadsRejectsFakesAndStalled(t *testing.T) {
 	}
 
 	// dry run and the per-run limit
+	fs.items, fr.items = sonarrItems, radarrItems
 	fs.rejected, fr.rejected = nil, nil
 	a.Config.DryRun = true
 	a.CheckDownloads()
@@ -144,13 +162,14 @@ func TestCheckDownloadsRejectsStopped(t *testing.T) {
 	a.Qbt = newTestQbt(t, qsrv.URL, "", "")
 	a.Sonarr = NewSonarr(ssrv.URL, "k")
 	watchDownloads(a, 30*time.Hour)
+	queued := fs.items
 	a.CheckDownloads()
 	sort.Strings(fs.rejected)
 	if strings.Join(fs.rejected, ",") != "1,2" {
 		t.Errorf("rejected %v, want the downloads stopped for over 24 h without a keep tag", fs.rejected)
 	}
 
-	fs.rejected = nil
+	fs.items, fs.rejected = queued, nil
 	a.Config.StoppedTimeout = 0
 	a.CheckDownloads()
 	if len(fs.rejected) != 0 {
@@ -371,6 +390,78 @@ func TestCheckDownloadsGates(t *testing.T) {
 	a.CheckDownloads()
 	if len(fs.rejected) != 0 || strings.Join(fs.removed, ",") != "3" {
 		t.Errorf("rejected %v removed %v, want only the moved download removed", fs.rejected, fs.removed)
+	}
+}
+
+// Sonarr lists a season pack once per episode: the download is acted on once, by the first entry that needs it.
+func TestCheckDownloadsSeasonPack(t *testing.T) {
+	dl := filepath.Join(t.TempDir(), "sonarr")
+	if err := os.MkdirAll(dl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		fake  = "Caution: Found executable file with extension: '.exe'"
+		moved = "No files found are eligible for import"
+		tba   = "Episode has a TBA title and recently aired"
+	)
+	// pack lists a download once per message, with IDs from first on.
+	pack := func(first int, download string, messages ...string) []map[string]any {
+		var items []map[string]any
+		for i, m := range messages {
+			items = append(items, map[string]any{"id": first + i, "title": "Show S01", "downloadId": download, "protocol": "torrent",
+				"trackedDownloadState": "importBlocked", "outputPath": filepath.Join(dl, "gone"), "seriesId": 4,
+				"statusMessages": []map[string]any{{"messages": []string{m}}}})
+		}
+		return items
+	}
+	tests := []struct {
+		name              string
+		items             []map[string]any
+		dryRun            bool
+		outside           bool // the torrent is outside DELETE_ROOTS
+		rejected, removed string
+		rescans           int
+		logs              []string // one per line
+	}{
+		{name: "fake", items: pack(1, "AAA", fake, fake, fake, fake), rejected: "1", logs: []string{"rejected Show S01"}},
+		{name: "dry run", items: pack(1, "AAA", fake, fake, fake, fake), dryRun: true, logs: []string{"would reject Show S01"}},
+		{name: "moved", items: pack(1, "AAA", moved, moved), removed: "1", rescans: 1, logs: []string{"was already moved"}},
+		{name: "first entry needs nothing", items: pack(1, "AAA", tba, fake, fake), rejected: "2", logs: []string{"rejected Show S01"}},
+		{name: "two packs", items: append(pack(1, "AAA", fake, fake), pack(5, "BBB", fake, fake)...), rejected: "1,5",
+			logs: []string{"rejected Show S01", "rejected Show S01"}},
+		{name: "outside DELETE_ROOTS", items: pack(1, "AAA", fake, fake), outside: true, logs: []string{"refusing to reject Show S01"}},
+		// without a download ID there is no torrent to check, so they are left alone and don't hide the pack after them
+		{name: "no download ID", items: append(pack(1, "", fake, fake), pack(5, "AAA", fake)...), rejected: "5",
+			logs: []string{"rejected Show S01"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, qsrv := newFakeQbt(t, []Torrent{
+				{Hash: "aaa", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
+				{Hash: "bbb", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
+			}, nil)
+			fs, ssrv := newFakeQueue(t, tt.items)
+			a := newTestApp(t)
+			a.Config.SweepMaxRemove, a.Config.DryRun = 10, tt.dryRun
+			a.Config.DeleteRoots = []string{dl}
+			if tt.outside {
+				a.Config.DeleteRoots = []string{t.TempDir()}
+			}
+			a.Qbt = newTestQbt(t, qsrv.URL, "", "")
+			a.Sonarr = NewSonarr(ssrv.URL, "k")
+			out := captureLog(t)
+			a.CheckDownloads()
+			if got := strings.Join(fs.rejected, ","); got != tt.rejected {
+				t.Errorf("rejected %q, want %q", got, tt.rejected)
+			}
+			if got := strings.Join(fs.removed, ","); got != tt.removed || len(fs.commands) != tt.rescans {
+				t.Errorf("removed %q with %d rescans, want %q with %d", got, len(fs.commands), tt.removed, tt.rescans)
+			}
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if !slices.EqualFunc(lines, tt.logs, strings.Contains) {
+				t.Errorf("logged %q, want lines with %q", lines, tt.logs)
+			}
+		})
 	}
 }
 
