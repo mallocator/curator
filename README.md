@@ -102,6 +102,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      exclusions count as handled. When the file or Radarr's exclusions can't be read, the rule changes nothing, leaves
      the file as it is and tries again 10 minutes later. Each movie is saved to the file before it's changed in Radarr;
      when saving fails, the rule stops there and also tries again 10 minutes later.
+   - When Plex or Seerr doesn't answer, the rule handles the movies it could check and tries again 10 minutes later.
+     A single title Seerr can't look up (TMDB removed it, for example) is skipped until the next regular sync.
    - Auth: Simkl OAuth2 token file (`SIMKL_TOKEN_FILE`, from a one-time device login), renewed with its refresh
      token a day before it expires.
 6. **Torrent sweep** (formerly qbittorrent-cleaner): every `SWEEP_INTERVAL`, completed torrents whose videos

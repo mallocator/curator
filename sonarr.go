@@ -83,7 +83,7 @@ func (s *Arr) TagMap() (map[int]string, error) {
 	return m, nil
 }
 
-// arrStatusError is an answer from Sonarr/Radarr with a status other than 2xx.
+// arrStatusError is an answer from Sonarr, Radarr or Seerr with a status other than 2xx.
 type arrStatusError struct {
 	Code int
 	msg  string
@@ -91,11 +91,14 @@ type arrStatusError struct {
 
 func (e *arrStatusError) Error() string { return e.msg }
 
-// isNotFound reports whether Sonarr/Radarr answered 404: the item is gone.
-func isNotFound(err error) bool {
+// hasStatus reports whether Sonarr, Radarr or Seerr answered with this status.
+func hasStatus(err error, code int) bool {
 	var status *arrStatusError
-	return errors.As(err, &status) && status.Code == http.StatusNotFound
+	return errors.As(err, &status) && status.Code == code
 }
+
+// isNotFound reports whether they answered 404: the item is gone.
+func isNotFound(err error) bool { return hasStatus(err, http.StatusNotFound) }
 
 func (s *Arr) do(method, path string, body any, out any) error {
 	var rd io.Reader

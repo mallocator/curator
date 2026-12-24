@@ -423,3 +423,58 @@ func TestSimklCollectionRuleSkippedWithoutItsRecords(t *testing.T) {
 		})
 	}
 }
+
+// Wanted are 104, 105 (available in Seerr, waiting in Radarr) and 106. Seerr answers 500 when its own TMDB lookup of a
+// title fails, also for a title TMDB no longer has.
+func TestSimklSyncWhenOwnedMoviesCantBeLookedUp(t *testing.T) {
+	seerrStatus := func(code int, paths ...string) func(*testing.T, *App) {
+		return func(t *testing.T, a *App) {
+			services := a.Seerr.BaseURL
+			seerr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, p := range paths {
+					if strings.HasPrefix(r.URL.Path, p) {
+						w.WriteHeader(code)
+						return
+					}
+				}
+				http.Redirect(w, r, services+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(seerr.Close)
+			a.Seerr = NewSeerr(seerr.URL, "k", 1)
+		}
+	}
+	for name, tc := range map[string]struct {
+		breakIt func(*testing.T, *App)
+		done    bool   // SimklSync's answer; false: retry soon
+		handled int    // movies excluded, and unmonitored
+		logged  string // in exactly one log line
+	}{
+		"Plex down": {func(t *testing.T, a *App) {
+			plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(plex.Close)
+			a.Plex = NewPlex(plex.URL, "/volume1/Video")
+		}, false, 1, "plex GET"},
+		"Seerr down for all":      {seerrStatus(503, "/api/v1/movie/"), false, 0, "seerr GET"},
+		"Seerr down for some":     {seerrStatus(503, "/api/v1/movie/104", "/api/v1/movie/106"), false, 1, "seerr GET"},
+		"Seerr can't look up any": {seerrStatus(500, "/api/v1/movie/"), false, 0, "seerr GET"},
+		"Seerr can't look up one": {seerrStatus(500, "/api/v1/movie/106"), true, 1, "seerr GET"},
+		"Seerr doesn't know one":  {seerrStatus(404, "/api/v1/movie/106"), true, 1, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, fsvc, _ := simklApp(t, time.Now())
+			tc.breakIt(t, a)
+			logs := captureLog(t)
+			if done := a.SimklSync(); done != tc.done {
+				t.Errorf("SimklSync returned %v, want %v", done, tc.done)
+			}
+			if len(fsvc.exclusions) != tc.handled || len(fsvc.moviePuts) != tc.handled {
+				t.Errorf("exclusions %v, puts %v, want %d of each", fsvc.exclusions, fsvc.moviePuts, tc.handled)
+			}
+			if tc.logged != "" && strings.Count(logs.String(), tc.logged) != 1 {
+				t.Errorf("want one log line with %q: %s", tc.logged, logs.String())
+			}
+		})
+	}
+}
