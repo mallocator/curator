@@ -360,29 +360,85 @@ func upgradeApp(t *testing.T, now time.Time, calendar, missing []map[string]any)
 	return a, searched
 }
 
-func TestUpgradeSkipsEpisodesPlayedInJellyfin(t *testing.T) {
-	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
-	jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// jellyfinPlayed returns a Jellyfin whose only user has played these episodes and which plays nothing now.
+func jellyfinPlayed(t *testing.T, episodes ...map[string]any) *Jellyfin {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/Users":
 			json.NewEncoder(w).Encode([]map[string]any{{"Id": "u1"}})
 		case "/Users/u1/Items":
-			json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{
-				{"SeriesName": "The Simpsons", "ParentIndexNumber": 38, "IndexNumber": 2}}})
+			json.NewEncoder(w).Encode(map[string]any{"Items": episodes})
 		default:
 			json.NewEncoder(w).Encode([]any{}) // sessions
 		}
 	}))
-	defer jf.Close()
+	t.Cleanup(srv.Close)
+	return NewJellyfin(srv.URL, "k")
+}
+
+func TestUpgradeSkipsEpisodesPlayedInJellyfin(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
 	ep := func(id, e int) map[string]any {
 		return map[string]any{"id": id, "seasonNumber": 38, "episodeNumber": e, "airDateUtc": now.Add(-30 * 24 * time.Hour).Format(time.RFC3339),
 			"monitored": true, "hasFile": false, "series": map[string]any{"title": "The Simpsons", "qualityProfileId": 4}}
 	}
 	a, searched := upgradeApp(t, now, nil, []map[string]any{ep(1, 2), ep(2, 3)})
-	a.Jellyfin = NewJellyfin(jf.URL, "k")
+	a.Jellyfin = jellyfinPlayed(t, map[string]any{"SeriesName": "The Simpsons", "ParentIndexNumber": 38, "IndexNumber": 2})
 	a.UpgradeSearch()
 	if strings.Join(*searched, ",") != "2" {
 		t.Errorf("searched %v, want only S38E03 (S38E02 was played: watched and deleted, not fetched again)", *searched)
+	}
+}
+
+// A viewing of a double episode is recorded under one of its numbers, but the whole file was watched.
+func TestUpgradeSkipsWatchedDoubleEpisode(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	ep := func(e, fileID int) map[string]any { // fileID 0: missing
+		m := map[string]any{"id": e, "seasonNumber": 1, "episodeNumber": e, "airDateUtc": now.Add(-20 * time.Hour).Format(time.RFC3339),
+			"monitored": true, "hasFile": fileID != 0, "episodeFileId": fileID,
+			"series": map[string]any{"title": "Severance", "qualityProfileId": 4}}
+		if fileID != 0 {
+			m["episodeFile"] = map[string]any{"id": fileID, "path": fmt.Sprintf("/tv/file%d.mkv", fileID), "customFormatScore": -490}
+		}
+		return m
+	}
+	double := []map[string]any{ep(1, 11), ep(2, 11), ep(3, 13)} // E01-E02 in one file, E03 in its own
+	missing := []map[string]any{ep(1, 0), ep(2, 0), ep(3, 0)}
+	played := func(e int) map[string]any {
+		return map[string]any{"SeriesName": "Severance", "ParentIndexNumber": 1, "IndexNumber": e}
+	}
+	playedRange := played(1)
+	playedRange["IndexNumberEnd"] = 2
+	for _, tc := range []struct {
+		name     string
+		episodes []map[string]any
+		queued   int            // episode in the grace queue (0: none)
+		played   map[string]any // episode played in Jellyfin (nil: none)
+		want     string
+	}{
+		{"nothing watched", double, 0, nil, "1,2,3"},
+		{"first half in the grace queue", double, 1, nil, "3"},
+		{"second half in the grace queue", double, 2, nil, "3"},
+		{"first half played in Jellyfin", double, 0, played(1), "3"},
+		{"second half played in Jellyfin", double, 0, played(2), "3"},
+		{"other file watched", double, 3, nil, "1,2"},
+		{"missing ones, one watched", missing, 1, nil, "2,3"},
+		{"missing ones, range played in Jellyfin", missing, 0, playedRange, "3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, searched := upgradeApp(t, now, tc.episodes, nil)
+			if tc.queued != 0 {
+				a.Queue.Add(WatchEvent{Source: "plex", Type: "episode", Series: "Severance", Season: 1, Episode: tc.queued}, now)
+			}
+			if tc.played != nil {
+				a.Jellyfin = jellyfinPlayed(t, tc.played)
+			}
+			a.UpgradeSearch()
+			if got := strings.Join(*searched, ","); got != tc.want {
+				t.Errorf("searched %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

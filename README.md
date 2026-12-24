@@ -180,9 +180,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    release (the app's own ranking). With no file and nothing approved after `UPGRADE_FALLBACK`, the requirement is
    relaxed: the best release rejected only for the size floor, else the best one a resolution step below the lowest
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). Watched items (pending queue,
-   Jellyfin played movies) and files playing in Jellyfin/Plex are skipped (while one of them doesn't answer: every item
-   that has a file; missing ones are still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders
-   or `PROTECTED_DIRS` are never searched for, because the app deletes the old file when it imports a better one.
+   Jellyfin played marks; a file with two episodes, `S01E01-E02`, counts as watched once either is) and files playing
+   in Jellyfin/Plex are skipped (while one of them doesn't answer: every item that has a file; missing ones are
+   still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders or `PROTECTED_DIRS` are never
+   searched for, because the app deletes the old file when it imports a better one.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
    schedule; the other app's are searched as usual. When one doesn't answer the search or the grab for an item, that
    item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual

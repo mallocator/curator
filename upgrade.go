@@ -25,8 +25,9 @@ import (
 //   - fallback: with no file and nothing approved after UPGRADE_FALLBACK, the best release rejected only for the size
 //     floor is grabbed, else the best one a resolution step below the profile's lowest (720p for a 1080p profile,
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
-//   - watched items (grace queue, Jellyfin played marks) and files being played are skipped (all files while
-//     Jellyfin or Plex doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
+//   - watched items (grace queue, Jellyfin played marks; one watched episode of a file counts for all of them) and
+//     files being played are skipped (all files while Jellyfin or Plex doesn't say what it plays); at most
+//     UPGRADE_MAX_SEARCHES searches per run;
 //   - files in the archive are skipped (inArchive): the app deletes the old file when it imports a better one;
 //   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
 //   - groups whose imports measured starved (imports.go) are passed over when the app approved one from another group.
@@ -413,6 +414,7 @@ type sonarrCalendarEpisode struct {
 	AirDateUtc    string `json:"airDateUtc"`
 	Monitored     bool   `json:"monitored"`
 	HasFile       bool   `json:"hasFile"`
+	EpisodeFileID int    `json:"episodeFileId"` // 0: no file; the episodes of a double episode share one
 	Series        struct {
 		Title            string `json:"title"`
 		Year             int    `json:"year"`
@@ -461,6 +463,15 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			return nil, err // without it, a watched and deleted episode could be fetched again
 		}
 	}
+	isWatched := func(e sonarrCalendarEpisode) bool {
+		return watched.has(e.Series.Title, e.Series.Year, e.SeasonNumber, e.EpisodeNumber)
+	}
+	watchedFiles := map[int]bool{} // a viewing of a double episode is recorded under one of its numbers
+	for _, e := range eps {
+		if e.EpisodeFileID != 0 && isWatched(e) {
+			watchedFiles[e.EpisodeFileID] = true
+		}
+	}
 	seen := map[int]bool{}
 	var items []upgradeItem
 	for i, e := range append(eps, missing.Records...) {
@@ -491,7 +502,7 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 		} else if e.HasFile {
 			continue
 		}
-		it.Watched = watched.has(e.Series.Title, e.Series.Year, e.SeasonNumber, e.EpisodeNumber)
+		it.Watched = isWatched(e) || watchedFiles[e.EpisodeFileID]
 		items = append(items, it)
 	}
 	return items, nil
@@ -622,6 +633,7 @@ func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 				SeriesName  string `json:"SeriesName"`
 				ParentIndex int    `json:"ParentIndexNumber"`
 				Index       int    `json:"IndexNumber"`
+				IndexEnd    int    `json:"IndexNumberEnd"` // last episode of a double episode, else 0
 			} `json:"Items"`
 		}
 		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Episode"}, "IsPlayed": {"true"}}
@@ -629,7 +641,9 @@ func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 			return err
 		}
 		for _, it := range items.Items {
-			watched.add(it.SeriesName, it.ParentIndex, it.Index)
+			for e := it.Index; e <= max(it.Index, it.IndexEnd); e++ {
+				watched.add(it.SeriesName, it.ParentIndex, e)
+			}
 		}
 	}
 	return nil
