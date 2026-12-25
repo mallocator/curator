@@ -98,11 +98,13 @@ func TestArchiveNameClashCopiesNothing(t *testing.T) {
 	a.Config.MovieArchiveDir = t.TempDir()
 	src := filepath.Join(t.TempDir(), "Heat (1995).mkv")
 	os.WriteFile(src, []byte("new copy"), 0644)
-	os.WriteFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), []byte("old"), 0644)
-	if err := copyToArchive([]string{src}, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995)")); err == nil {
+	os.WriteFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995) [SD].mkv"), []byte("old"), 0644)
+	if err := copyToArchive([]string{src}, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995) [SD]")); err == nil {
 		t.Error("a different file with the same name must not be overwritten")
+	} else if !strings.Contains(err.Error(), "Heat (1995) [SD].mkv") {
+		t.Errorf("%q doesn't name the archive file in the way", err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv")); string(b) != "old" {
+	if b, _ := os.ReadFile(filepath.Join(a.Config.MovieArchiveDir, "Heat (1995) [SD].mkv")); string(b) != "old" {
 		t.Error("archive file changed")
 	}
 }
@@ -259,6 +261,23 @@ func TestArchiveMoviesRetriesFailedDeleteOfAnotherVersion(t *testing.T) {
 	a.ArchiveMovies()
 	a.ArchiveMovies()
 	wantArchive(t, a, "Heat (1995) [SD].en.srt=sub", "Heat (1995) [SD].mkv=movie", "Heat (1995).mkv=older")
+	if !gone() {
+		t.Error("still in Radarr after the retry")
+	}
+}
+
+func TestArchiveMoviesNumbersVersionsWithTheSameLabel(t *testing.T) {
+	a, gone := retryApp(t, 1)
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995).mkv"), "first version")
+	writeTestFile(t, filepath.Join(a.Config.MovieArchiveDir, "Heat (1995) [SD].mkv"), "second version")
+	want := []string{"Heat (1995) [SD 2].en.srt=sub", "Heat (1995) [SD 2].mkv=movie", "Heat (1995) [SD].mkv=second version", "Heat (1995).mkv=first version"}
+	a.ArchiveMovies()
+	wantArchive(t, a, want...)
+	if gone() {
+		t.Fatal("the first delete should fail")
+	}
+	a.ArchiveMovies() // finds the third version, adds no fourth
+	wantArchive(t, a, want...)
 	if !gone() {
 		t.Error("still in Radarr after the retry")
 	}

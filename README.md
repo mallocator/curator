@@ -139,7 +139,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    (♥) in Jellyfin by one of `JELLYFIN_ARCHIVE_USERS`, is copied with its
    subtitles (`<movie file name>.srt`, `<movie file name>.en.srt`) into `MOVIE_ARCHIVE_DIR` (one flat folder), then deleted in Radarr with its download files and an import
    exclusion. Archive name: `Title (Year) [Label]…` with labels for the edition and a dubbed language (neither English
-   nor the original); a quality label (`[4K]`, `[1080p]`, `[720p]`, `[SD]`) only when that name already exists. A film
+   nor the original); a quality label (`[4K]`, `[1080p]`, `[720p]`, `[SD]`) only when that name already exists,
+   numbered when the name with the label exists too (`[SD 2]`, `[SD 3]`). A film
    of a series the archive numbers (the Plex collection named like the TMDB collection, e.g. `Mission Impossible 7 -
    Dead Reckoning (2023)`) continues the numbering when it's newer than all of them (`Mission Impossible 8 - The Final
    Reckoning`). The number is the film's place by year among all films Radarr lists for the collection, so a film

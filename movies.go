@@ -122,7 +122,12 @@ func (a *App) archiveStem(m radarrMovie) (stem string, other bool, err error) {
 	case copied != "":
 		stem = copied
 	case archiveStemTaken(a.Config.MovieArchiveDir, stem):
-		return archiveMovieStem(title, m.Year, append(labels, resolutionLabel(m.MovieFile.Quality.Quality.Resolution))), true, nil
+		quality := resolutionLabel(m.MovieFile.Quality.Quality.Resolution)
+		stem = archiveMovieStem(title, m.Year, append(labels, quality))
+		for n := 2; archiveStemTaken(a.Config.MovieArchiveDir, stem); n++ {
+			stem = archiveMovieStem(title, m.Year, append(labels, fmt.Sprintf("%s %d", quality, n)))
+		}
+		return stem, true, nil
 	}
 	if a.Plex == nil {
 		return stem, false, nil
@@ -440,7 +445,7 @@ func copyToArchive(files []string, stem string) error {
 			return err
 		}
 		if d, err := os.Stat(dst); err == nil && d.Size() != st.Size() {
-			return fmt.Errorf("%s already exists in the archive with a different size", filepath.Base(f))
+			return fmt.Errorf("not copying %s: %s already exists in the archive with a different size", filepath.Base(f), filepath.Base(dst))
 		}
 	}
 	for _, f := range files {

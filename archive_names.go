@@ -12,8 +12,9 @@ import (
 // Archive layout (owner, 2026-10-19; LOCA-26 in the home-network repo): Video/Movies is one flat folder of
 // "<Title> (<Year>) [Label] [Label].ext" files, shows are flat folders of episodes (no season folders, no quality
 // suffix). Labels come from a fixed vocabulary: edition, language (only when the audio is neither English nor the
-// film's original language), and quality only when the same title and labels already exist. A film of a series the
-// owner numbers ("Mission Impossible 7 - Dead Reckoning") continues that numbering, so the series sorts together.
+// film's original language), and quality only when the same title and labels already exist, numbered from the second
+// file with that quality label on ("[SD 2]"). A film of a series the owner numbers ("Mission Impossible 7 - Dead
+// Reckoning") continues that numbering, so the series sorts together.
 
 type archivedFilm struct {
 	Stem string // file name without extension
