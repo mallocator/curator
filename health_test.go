@@ -446,6 +446,11 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 			logs: []string{"keeping Show S01, its import history can't be read"}},
 		{name: "samples, partly imported", items: pack(1, "AAA", smpl, smpl, smpl), imported: []string{"AAA"}, asked: 1,
 			logs: []string{""}},
+		// a pack kept for its samples is still rejected for another entry's reason
+		{name: "samples, partly imported, then fake", items: pack(1, "AAA", smpl, smpl, fake, smpl), imported: []string{"AAA"},
+			rejected: "3", asked: 1, logs: []string{"rejected Show S01"}},
+		{name: "samples, history unavailable, then fake", items: pack(1, "AAA", smpl, smpl, fake, smpl), noHist: true,
+			rejected: "3", asked: 1, logs: []string{"keeping Show S01, its import history can't be read", "rejected Show S01"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

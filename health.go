@@ -275,7 +275,8 @@ func (a *App) CheckDownloads() {
 		}
 		// Sonarr has one entry per episode of a season pack: the first one that needs action settles its download.
 		// Entries that need nothing don't, as their states can differ; those without a download ID always need nothing.
-		settled := map[string]bool{}
+		// One kept after its samples check isn't settled: a later entry can still have another reason to reject it.
+		settled, samplesChecked := map[string]bool{}, map[string]bool{}
 		for _, q := range items {
 			hash := strings.ToLower(q.DownloadID)
 			if settled[hash] {
@@ -283,15 +284,16 @@ func (a *App) CheckDownloads() {
 			}
 			t, known := byHash[hash]
 			act := decideDownload(q, t, known, idle[hash], a.Config)
-			if act.kind == downloadSkip {
+			if act.kind == downloadSkip || (act.kind == downloadRejectSamples && samplesChecked[hash]) {
 				continue
 			}
-			settled[hash] = true // also when it's kept or fails: the next run tries again
 			if err := a.deletable(t.SavePath); err != nil {
+				settled[hash] = true
 				log.Printf("Downloads (%s): refusing to reject %s: %v", app.name, q.Title, err)
 				continue
 			}
 			if act.kind == downloadRejectSamples {
+				samplesChecked[hash] = true
 				if imported, err := app.arr.partlyImported(q.DownloadID); err != nil {
 					log.Printf("Downloads (%s): keeping %s, its import history can't be read: %v", app.name, q.Title, err)
 					continue
@@ -303,6 +305,7 @@ func (a *App) CheckDownloads() {
 				log.Printf("Downloads: limit of %d removals reached, the rest waits for the next run", a.Config.SweepMaxRemove)
 				return
 			}
+			settled[hash] = true // also when it fails: the next run tries again
 			if a.applyDownload(app.name, app.arr, q, act) {
 				removed++
 			}
