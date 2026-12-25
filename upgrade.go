@@ -634,10 +634,8 @@ func (w watchedEpisodes) has(title string, year, season, episode int) bool {
 
 // addPlayedEpisodes adds the episodes any Jellyfin user has played.
 func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
-	var users []struct {
-		ID string `json:"Id"`
-	}
-	if err := j.get("/Users", &users); err != nil {
+	users, err := j.users()
+	if err != nil {
 		return err
 	}
 	for _, u := range users {
@@ -664,10 +662,8 @@ func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 
 // PlayedMovies returns the TMDB IDs of movies any Jellyfin user has played.
 func (j *Jellyfin) PlayedMovies() (map[int]bool, error) {
-	var users []struct {
-		ID string `json:"Id"`
-	}
-	if err := j.get("/Users", &users); err != nil {
+	users, err := j.users()
+	if err != nil {
 		return nil, err
 	}
 	ids := map[int]bool{}
@@ -682,13 +678,8 @@ func (j *Jellyfin) PlayedMovies() (map[int]bool, error) {
 			return nil, err
 		}
 		for _, it := range items.Items {
-			for k, v := range it.ProviderIds {
-				var id int
-				if strings.EqualFold(k, "tmdb") {
-					if _, err := fmt.Sscan(v, &id); err == nil {
-						ids[id] = true
-					}
-				}
+			if id := tmdbID(it.ProviderIds); id > 0 {
+				ids[id] = true
 			}
 		}
 	}

@@ -49,6 +49,20 @@ func (j *Jellyfin) get(path string, out any) error {
 	return decodeAnswer(resp.Body, out)
 }
 
+type jellyfinUser struct {
+	ID     string `json:"Id"`
+	Name   string `json:"Name"`
+	Policy struct {
+		IsAdministrator bool `json:"IsAdministrator"`
+	} `json:"Policy"`
+}
+
+func (j *Jellyfin) users() ([]jellyfinUser, error) {
+	var users []jellyfinUser
+	err := j.get("/Users", &users)
+	return users, err
+}
+
 // allMovies lists every movie in every library. It asks as an administrator: without a user, /Items returns only
 // some libraries (148 of 884 movies on nyx, the archive missing).
 func (j *Jellyfin) allMovies(fields string, out any) error {
@@ -56,13 +70,8 @@ func (j *Jellyfin) allMovies(fields string, out any) error {
 	id := j.adminID
 	j.adminMu.Unlock()
 	if id == "" {
-		var users []struct {
-			ID     string `json:"Id"`
-			Policy struct {
-				IsAdministrator bool `json:"IsAdministrator"`
-			} `json:"Policy"`
-		}
-		if err := j.get("/Users", &users); err != nil {
+		users, err := j.users()
+		if err != nil {
 			return err
 		}
 		for _, u := range users {
@@ -188,12 +197,8 @@ func unclearFavorite(f favoriteMovie) error {
 // FavoriteMovies returns the movies the named users marked as favourite. A name Jellyfin doesn't have is an error
 // (errNoSuchUser): that user's favourites would be missed.
 func (j *Jellyfin) FavoriteMovies(users []string) (favoriteMovies, error) {
-	type jellyfinUser struct {
-		ID   string `json:"Id"`
-		Name string `json:"Name"`
-	}
-	var all []jellyfinUser
-	if err := j.get("/Users", &all); err != nil {
+	all, err := j.users()
+	if err != nil {
 		return favoriteMovies{}, err
 	}
 	for _, n := range users {
@@ -233,7 +238,7 @@ func (j *Jellyfin) FavoriteMovies(users []string) (favoriteMovies, error) {
 // versions; Jellyfin groups versions by itself only inside a per-movie folder, and the archive is flat. Groups of
 // more than six items are refused (a broken filter or a mismatch, not versions). Returns the paths of the merged
 // items, none when there are fewer than two.
-func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) ([]string, error) {
+func (j *Jellyfin) MergeArchiveVersions(tmdb int, pathPrefix string) ([]string, error) {
 	var items struct {
 		Items []struct {
 			ID          string            `json:"Id"`
@@ -249,18 +254,16 @@ func (j *Jellyfin) MergeArchiveVersions(tmdbID int, pathPrefix string) ([]string
 		if !strings.HasPrefix(it.Path, strings.TrimRight(pathPrefix, "/")+"/") {
 			continue
 		}
-		for k, v := range it.ProviderIds {
-			if strings.EqualFold(k, "tmdb") && v == strconv.Itoa(tmdbID) {
-				ids = append(ids, it.ID)
-				paths = append(paths, it.Path)
-			}
+		if tmdb > 0 && tmdbID(it.ProviderIds) == tmdb {
+			ids = append(ids, it.ID)
+			paths = append(paths, it.Path)
 		}
 	}
 	if len(ids) < 2 {
 		return nil, nil
 	}
 	if len(ids) > 6 {
-		return nil, fmt.Errorf("%d items for tmdb %d, not merging", len(ids), tmdbID)
+		return nil, fmt.Errorf("%d items for tmdb %d, not merging", len(ids), tmdb)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), "POST", j.BaseURL+"/Videos/MergeVersions?ids="+strings.Join(ids, ","), nil)
 	if err != nil {

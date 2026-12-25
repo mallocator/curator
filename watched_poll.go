@@ -152,11 +152,8 @@ func (w polledWatch) String() string {
 // loose file) counts when its title names the episode. It is never taken for a movie: its TMDB id is an episode's, and
 // could be another film's.
 func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
-	var users []struct {
-		ID   string `json:"Id"`
-		Name string `json:"Name"`
-	}
-	if err := j.get("/Users", &users); err != nil {
+	users, err := j.users()
+	if err != nil {
 		return nil, err
 	}
 	var out []polledWatch
@@ -211,11 +208,8 @@ func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
 // PlayedMoviesSince returns the movies each Jellyfin user marked played since the given time, with the loose episode
 // files Jellyfin lists as a plain Video. Other Videos, such as a film's extras, are left out (jellyfinItem).
 func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
-	var users []struct {
-		ID   string `json:"Id"`
-		Name string `json:"Name"`
-	}
-	if err := j.get("/Users", &users); err != nil {
+	users, err := j.users()
+	if err != nil {
 		return nil, err
 	}
 	var out []polledWatch
@@ -269,22 +263,12 @@ func (p plexProgress) finished() bool {
 
 // WatchedMovies returns the movies the Plex owner account finished since the given time.
 func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
-	var sections struct {
-		MediaContainer struct {
-			Directory []struct {
-				Key  string `json:"key"`
-				Type string `json:"type"`
-			} `json:"Directory"`
-		} `json:"MediaContainer"`
-	}
-	if err := p.get("/library/sections", &sections); err != nil {
+	secs, err := p.sections("movie")
+	if err != nil {
 		return nil, err
 	}
 	var out []polledWatch
-	for _, d := range sections.MediaContainer.Directory {
-		if d.Type != "movie" {
-			continue
-		}
+	for _, d := range secs {
 		var items struct {
 			MediaContainer struct {
 				Metadata []struct {
@@ -323,22 +307,12 @@ func (p *Plex) WatchedMovies(since time.Time) ([]polledWatch, error) {
 // WatchedEpisodes returns the episodes the Plex owner account (the tokenless local API) finished since the given time.
 // Other Plex accounts are covered by the media.scrobble webhook.
 func (p *Plex) WatchedEpisodes(since time.Time) ([]polledWatch, error) {
-	var sections struct {
-		MediaContainer struct {
-			Directory []struct {
-				Key  string `json:"key"`
-				Type string `json:"type"`
-			} `json:"Directory"`
-		} `json:"MediaContainer"`
-	}
-	if err := p.get("/library/sections", &sections); err != nil {
+	secs, err := p.sections("show")
+	if err != nil {
 		return nil, err
 	}
 	var out []polledWatch
-	for _, d := range sections.MediaContainer.Directory {
-		if d.Type != "show" {
-			continue
-		}
+	for _, d := range secs {
 		var items struct {
 			MediaContainer struct {
 				Metadata []struct {

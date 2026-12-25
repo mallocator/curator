@@ -132,7 +132,7 @@ func resolutionClass(height, width int) int {
 }
 
 // MovieVersions returns the versions of a film (TMDB id) below pathPrefix, read from Jellyfin's media sources.
-func (j *Jellyfin) MovieVersions(tmdbID int, pathPrefix string) ([]mediaVersion, error) {
+func (j *Jellyfin) MovieVersions(tmdb int, pathPrefix string) ([]mediaVersion, error) {
 	var items struct {
 		Items []struct {
 			Path         string            `json:"Path"`
@@ -156,11 +156,7 @@ func (j *Jellyfin) MovieVersions(tmdbID int, pathPrefix string) ([]mediaVersion,
 		if pathPrefix != "" && !strings.HasPrefix(it.Path, strings.TrimRight(pathPrefix, "/")+"/") {
 			continue
 		}
-		match := false
-		for k, v := range it.ProviderIds {
-			match = match || (strings.EqualFold(k, "tmdb") && v == strconv.Itoa(tmdbID))
-		}
-		if !match {
+		if tmdb <= 0 || tmdbID(it.ProviderIds) != tmdb {
 			continue
 		}
 		for _, src := range it.MediaSources {

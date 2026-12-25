@@ -460,3 +460,42 @@ func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
 		}
 	}
 }
+
+// The watched poll reads every Plex library; the collection only counts those below PLEX_COLLECTION_ROOT.
+func TestPlexLibraryOutsideCollectionRoot(t *testing.T) {
+	at := time.Date(2026, 10, 9, 11, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/library/sections":
+			fmt.Fprint(w, `{"MediaContainer":{"Directory":[
+				{"key":"1","type":"movie","Location":[{"path":"/volume1/Video/Movies"}]},
+				{"key":"2","type":"movie","Location":[{"path":"/volume1/Downloads/movies"}]},
+				{"key":"3","type":"show","Location":[{"path":"/volume1/Downloads/series"}]}]}}`)
+		case "/library/sections/1/all":
+			fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"m1","type":"movie","title":"Heat","Guid":[{"id":"tmdb://949"}]}]}}`)
+		case "/library/sections/2/all":
+			fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"m2","type":"movie","title":"Ronin","year":1998,
+				"viewCount":1,"lastViewedAt":%d,"Guid":[{"id":"tmdb://8195"}]}]}}`, at.Unix())
+		case "/library/sections/3/all":
+			fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"e1","title":"Ep","grandparentTitle":"Scrubs",
+				"parentIndex":2,"index":3,"viewCount":1,"lastViewedAt":%d}]}}`, at.Unix())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p := NewPlex(srv.URL, "/volume1/Video")
+
+	movies, err := p.WatchedMovies(at.Add(-time.Hour))
+	if err != nil || len(movies) != 1 || movies[0].TmdbID != 8195 {
+		t.Errorf("watched movies %v (%v), want Ronin from the library outside the root", movies, err)
+	}
+	episodes, err := p.WatchedEpisodes(at.Add(-time.Hour))
+	if err != nil || len(episodes) != 1 || episodes[0].Series != "Scrubs" {
+		t.Errorf("watched episodes %v (%v), want Scrubs from the library outside the root", episodes, err)
+	}
+	owned, err := p.CollectionMovies()
+	if err != nil || len(owned) != 1 || !owned[949] {
+		t.Errorf("collection %v (%v), want only 949 from the library below the root", owned, err)
+	}
+}

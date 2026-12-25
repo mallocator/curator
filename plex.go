@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -40,29 +41,12 @@ func (p *Plex) get(path string, out any) error {
 
 // CollectionMovies returns the TMDB IDs of the movies in the movie sections below Root.
 func (p *Plex) CollectionMovies() (map[int]bool, error) {
-	var sections struct {
-		MediaContainer struct {
-			Directory []struct {
-				Key      string `json:"key"`
-				Type     string `json:"type"`
-				Location []struct {
-					Path string `json:"path"`
-				} `json:"Location"`
-			} `json:"Directory"`
-		} `json:"MediaContainer"`
-	}
-	if err := p.get("/library/sections", &sections); err != nil {
+	secs, err := p.collectionSections("movie")
+	if err != nil {
 		return nil, err
 	}
 	ids := map[int]bool{}
-	for _, d := range sections.MediaContainer.Directory {
-		inRoot := false
-		for _, l := range d.Location {
-			inRoot = inRoot || l.Path == p.Root || strings.HasPrefix(l.Path, p.Root+"/")
-		}
-		if d.Type != "movie" || !inRoot {
-			continue
-		}
+	for _, d := range secs {
 		// Items carry both "guid" (a string) and "Guid" (the external IDs); encoding/json matches keys
 		// case-insensitively, so pick "Guid" by hand.
 		var items struct {
@@ -99,7 +83,7 @@ type plexSection struct {
 	} `json:"Location"`
 }
 
-// sections returns the sections of a type ("movie", "show") whose folders are below Root.
+// sections returns every section of a type ("movie", "show"), also those outside Root.
 func (p *Plex) sections(typ string) ([]plexSection, error) {
 	var s struct {
 		MediaContainer struct {
@@ -109,22 +93,25 @@ func (p *Plex) sections(typ string) ([]plexSection, error) {
 	if err := p.get("/library/sections", &s); err != nil {
 		return nil, err
 	}
-	var out []plexSection
-	for _, d := range s.MediaContainer.Directory {
-		in := false
+	return slices.DeleteFunc(s.MediaContainer.Directory, func(d plexSection) bool { return d.Type != typ }), nil
+}
+
+// collectionSections returns the sections of a type with a folder below Root.
+func (p *Plex) collectionSections(typ string) ([]plexSection, error) {
+	secs, err := p.sections(typ)
+	return slices.DeleteFunc(secs, func(d plexSection) bool {
 		for _, l := range d.Location {
-			in = in || l.Path == p.Root || strings.HasPrefix(l.Path, p.Root+"/")
+			if l.Path == p.Root || strings.HasPrefix(l.Path, p.Root+"/") {
+				return false
+			}
 		}
-		if d.Type == typ && in {
-			out = append(out, d)
-		}
-	}
-	return out, nil
+		return true
+	}), err
 }
 
 // ShowFolder returns the folder (Plex's path) of the show with this TVDB id, or "" if Plex doesn't have it.
 func (p *Plex) ShowFolder(tvdbID int) (string, error) {
-	secs, err := p.sections("show")
+	secs, err := p.collectionSections("show")
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +164,7 @@ func (p *Plex) CollectionFilms(collection string) ([]archivedFilm, error) {
 	norm := func(s string) string {
 		return normalizeTitle(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), " collection"))
 	}
-	secs, err := p.sections("movie")
+	secs, err := p.collectionSections("movie")
 	if err != nil {
 		return nil, err
 	}
