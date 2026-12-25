@@ -243,11 +243,14 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
 
-    **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind the
-    current file as failed, so Sonarr blocklists that release (for a season pack: the whole pack) and searches again.
-    Sonarr only takes upgrades, so curator also searches daily and accepts a release Sonarr turns down only because of
-    the existing file, if its format score is at least as high. When Sonarr doesn't answer the search or the grab, the
-    next run tries again. The current file stays until Sonarr imports the new one; then the issue is resolved. After
+    **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind
+    the current file as failed, so Sonarr blocklists that release (for a season pack: the whole pack) and searches
+    again. Sonarr only takes upgrades, so curator also searches daily and accepts a release Sonarr turns down only
+    because of the existing file, if its format score is at least as high. When Sonarr refuses the grab, the next
+    release that qualifies is tried, at most 5 per search; if all are refused, curator searches again a day later. When
+    Sonarr doesn't answer the grab, no other release is tried, because the download may have started: the next run
+    searches again unless Sonarr's queue shows the download. When Sonarr doesn't answer the search, the next run tries
+    again. The current file stays until Sonarr imports the new one; then the issue is resolved. After
     `SEERR_UPGRADE_DAYS` without another copy curator says so and stops. An issue on a whole season or show, an episode
     without a file in Sonarr, and anything in the archive get one comment and nothing changes.
 

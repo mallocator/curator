@@ -25,7 +25,8 @@ type episodeEnv struct {
 	queue    []map[string]any
 	releases []arrRelease
 	failed   []string // history IDs marked failed
-	grabbed  []string
+	tried    []string // releases curator asked Sonarr to grab
+	grabbed  []string // those Sonarr accepted
 	searches int
 	down     map[string]bool // "METHOD /path prefix" that answers 503
 	noGrab   map[string]int  // release -> status its grab answers with
@@ -102,6 +103,7 @@ func (env *episodeEnv) handler(t *testing.T) http.HandlerFunc {
 			write(env.releases)
 		case call == "POST /api/v3/release":
 			guid := body["guid"].(string)
+			env.tried = append(env.tried, guid)
 			if code := env.noGrab[guid]; code != 0 {
 				http.Error(w, "no", code)
 				return
@@ -279,18 +281,20 @@ func TestSeerrEpisodeRetriesAfterErrors(t *testing.T) {
 }
 
 func TestSeerrEpisodeFailedGrab(t *testing.T) {
-	const down, refused = http.StatusServiceUnavailable, http.StatusBadRequest
+	const down, refused = http.StatusServiceUnavailable, http.StatusConflict
+	all := []string{"one", "two", "three", "four", "five", "six", "seven"}
 	for name, c := range map[string]struct {
 		noGrab  map[string]int
-		grabbed []string // in the first search
-		retry   bool     // on the next run instead of a day later
+		tried   []string // in the first search
+		grabbed []string
+		retry   bool // on the next run instead of a day later
 	}{
-		"outage":                {map[string]int{"one": down, "two": down}, nil, true},
-		"outage, then refused":  {map[string]int{"one": down, "two": refused}, nil, true},
-		"refused, then outage":  {map[string]int{"one": refused, "two": down}, nil, true},
-		"refused":               {map[string]int{"one": refused, "two": refused}, nil, false},
-		"outage, then grabbed":  {map[string]int{"one": down}, []string{"two"}, false},
-		"no other copy to grab": {nil, nil, false},
+		"outage":                 {map[string]int{"one": down}, all[:1], nil, true},
+		"refused, then outage":   {map[string]int{"one": refused, "two": down}, all[:2], nil, true},
+		"outage at the last try": {map[string]int{"one": refused, "two": refused, "three": refused, "four": refused, "five": down}, all[:5], nil, true},
+		"refused, then grabbed":  {map[string]int{"one": refused}, all[:2], all[1:2], false},
+		"all refused":            {map[string]int{"one": refused, "two": refused, "three": refused, "four": refused, "five": refused}, all[:5], nil, false},
+		"no other copy to grab":  {nil, nil, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env, a, now := newEpisodeEnv(t)
@@ -299,24 +303,47 @@ func TestSeerrEpisodeFailedGrab(t *testing.T) {
 			last := now.Add(-25 * time.Hour)
 			rec.LastSearch = last
 			if env.noGrab = c.noGrab; c.noGrab != nil {
-				env.releases = []arrRelease{epRel("one", 60), epRel("two", 60)}
+				for _, title := range all {
+					env.releases = append(env.releases, epRel(title, 60))
+				}
 			}
 			a.SeerrUpgrades()
-			if !slices.Equal(env.grabbed, c.grabbed) || rec.Stage != "searching" || rec.LastSearch.Equal(last) != c.retry {
-				t.Fatalf("grabbed %v, record %+v", env.grabbed, rec)
+			if !slices.Equal(env.tried, c.tried) || !slices.Equal(env.grabbed, c.grabbed) {
+				t.Errorf("tried %v, grabbed %v, want %v, %v", env.tried, env.grabbed, c.tried, c.grabbed)
+			}
+			if rec.Stage != "searching" || rec.LastSearch.Equal(last) != c.retry {
+				t.Errorf("record %+v, want a retry on the next run: %v", rec, c.retry)
 			}
 
-			env.noGrab, env.releases = nil, []arrRelease{epRel("one", 60)}
+			env.tried, env.noGrab, env.releases = nil, nil, []arrRelease{epRel("one", 60)}
 			*now = now.Add(15 * time.Minute)
 			a.SeerrUpgrades()
-			want := c.grabbed
-			if c.retry {
-				want = []string{"one"}
+			if len(env.tried) == 1 != c.retry {
+				t.Errorf("next run: tried %v, want a grab: %v", env.tried, c.retry)
 			}
-			if !slices.Equal(env.grabbed, want) {
-				t.Errorf("next run: grabbed %v, want %v", env.grabbed, want)
+			if c.grabbed == nil && !c.retry {
+				*now = now.Add(24 * time.Hour)
+				a.SeerrUpgrades()
+				if !slices.Equal(env.tried, all[:1]) {
+					t.Errorf("a day later: tried %v, want %v", env.tried, all[:1])
+				}
 			}
 		})
+	}
+}
+
+// A grab without an answer that worked: Sonarr's queue shows the download, so nothing else is grabbed.
+func TestSeerrEpisodeGrabWithoutAnswerWorked(t *testing.T) {
+	env, a, now := newEpisodeEnv(t)
+	a.SeerrUpgrades() // reports the episode
+	env.releases = []arrRelease{epRel("one", 60), epRel("two", 60)}
+	env.noGrab = map[string]int{"one": http.StatusGatewayTimeout}
+	a.SeerrUpgrades()
+	env.noGrab, env.queue = nil, []map[string]any{{"id": 1, "episodeId": 8}}
+	*now = now.Add(25 * time.Hour)
+	a.SeerrUpgrades()
+	if !slices.Equal(env.tried, []string{"one"}) {
+		t.Errorf("tried %v, want only the first release", env.tried)
 	}
 }
 

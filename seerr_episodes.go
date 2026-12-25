@@ -190,27 +190,24 @@ func (a *App) searchEpisode(is seerrIssue, rec *seerrUpgradeRecord, l *seerrUpgr
 	}
 	last := rec.LastSearch
 	rec.LastSearch = a.now()
-	var down error
-	for _, r := range a.otherCopies(rs, rec.Reported, file.CustomFormatScore) {
-		if err := a.Sonarr.Grab(r); err != nil {
-			log.Printf("Seerr episodes: %s: grabbing %s: %v", rec.Title, r.Title, err)
-			if errors.Is(err, errOutage) {
-				down = err
-			}
-			continue
-		}
-		rec.Release, rec.GrabbedAt = r.Title, a.now()
-		rec.Reported.avoid(r.Title)
-		log.Printf("Seerr episodes: grabbed %s for %s", r.Title, rec.Title)
-		a.seerrComment(is.ID, fmt.Sprintf("Downloading another copy of %s: %s (%dp, %.1f GB).", rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30)))
-		metrics.Inc("curator_actions_total", "action", "seerr_episode_grabbed")
+	copies := a.otherCopies(rs, rec.Reported, file.CustomFormatScore)
+	if len(copies) == 0 {
+		log.Printf("Seerr episodes: %s: no other copy among %d releases", rec.Title, len(rs))
 		return nil
 	}
-	if down != nil {
-		rec.LastSearch = last // the next run tries again
-		return fmt.Errorf("no copy grabbed: %w", down)
+	r, err := a.Sonarr.grabFirst(copies, "Seerr episodes: "+rec.Title)
+	if errors.Is(err, errOutage) {
+		rec.LastSearch = last // the next run tries again, unless the queue shows the download
+		return fmt.Errorf("no copy grabbed: %w", err)
 	}
-	log.Printf("Seerr episodes: %s: no other copy among %d releases", rec.Title, len(rs))
+	if err != nil {
+		return nil //nolint:nilerr // refused and logged; the next search comes a day later
+	}
+	rec.Release, rec.GrabbedAt = r.Title, a.now()
+	rec.Reported.avoid(r.Title)
+	log.Printf("Seerr episodes: grabbed %s for %s", r.Title, rec.Title)
+	a.seerrComment(is.ID, fmt.Sprintf("Downloading another copy of %s: %s (%dp, %.1f GB).", rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30)))
+	metrics.Inc("curator_actions_total", "action", "seerr_episode_grabbed")
 	return nil
 }
 
