@@ -30,6 +30,9 @@ func TestParseRelease(t *testing.T) {
 		{"MythBusters.S2009E05.1080p.WEB.mkv", "mythbusters", 2009, 5},
 		{"MythBusters - 2009x05 - x.mkv", "mythbusters", 2009, 5},
 		{"One.Piece.1920x1080.S21E1085.mkv", "onepiece1920x1080", 21, 1085},
+		{"Show.Name.S01E05v2.1080p.mkv", "showname", 1, 5},
+		{"show.name.s01e05V2.mkv", "showname", 1, 5},
+		{"Show.Name.1x05v2.mkv", "showname", 1, 5},
 	}
 	for _, c := range cases {
 		show, s, e, _, ok := parseRelease(c.name)
@@ -114,6 +117,11 @@ func TestLastEpisode(t *testing.T) {
 		"Futurama.S14E05-E02.mkv":                 5,
 		"Futurama.S14E01-S15E02.mkv":              1,
 		"Futurama.S14E01-1920x1080.mkv":           1,
+		"Futurama.S14E01v2.1080p.mkv":             1,
+		"Futurama.S14E01-E02v2.1080p.mkv":         2,
+		"Futurama.S14E01v2-E02v2.1080p.mkv":       2,
+		"Futurama.S14E01E02v2.mkv":                2,
+		"Futurama.S14E01-02v2.mkv":                2,
 	} {
 		if _, _, _, last, ok := parseRelease(name); !ok || last != want {
 			t.Errorf("parseRelease(%q): last episode %d %v, want %d", name, last, ok, want)
@@ -209,6 +217,8 @@ func TestFindEpisodeFilesByFolder(t *testing.T) {
 		"Dark S21E1085-E1090":                                 true,
 		"Dark S2009-S2011":                                    true,
 		"Dark S2009E05-E06":                                   true,
+		"Dark S01E02v2 1080p":                                 true,
+		"Dark S01E01v2-E02v2":                                 true,
 		"Dark Matter S01":                                     false,
 		"Dark Matter (2024)":                                  false,
 		"Dark.Matter.2024.S01":                                false,
@@ -219,6 +229,7 @@ func TestFindEpisodeFilesByFolder(t *testing.T) {
 		"Darkness":                                            false,
 		"Dark S01 22":                                         false,
 		"Dark S01 Matter":                                     false,
+		"Dark S01E02v2 Matter":                                false,
 		"Dark S01-Matter":                                     false,
 		"Dark S01 1080p Matter":                               false,
 		"Dark.S01.x265-GRP Matter":                            false,
@@ -316,6 +327,23 @@ func TestDeleteShowByName(t *testing.T) {
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatal("other episode must stay")
 	}
+}
+
+// A corrected release has its version attached to the episode number.
+func TestVersionedEpisodeByName(t *testing.T) {
+	a, dl := nameRuleApp(t)
+	writeFiles(t, dl, map[string]string{
+		"Hells.Kitchen.US.S25E01v2.1080p.mkv": "watched", "Hells.Kitchen.US.S25E02v2.1080p.mkv": "other",
+		"futurama.s14e10V2.mkv": "episode", "futurama.s14e10V2.en.srt": "en", "futurama.14x11v2.mkv": "next",
+	})
+	watch(a, "Hell's Kitchen (US)", 25, 1, 25*time.Hour)
+	watch(a, "Futurama", 14, 10, 25*time.Hour)
+	watch(a, "Futurama", 14, 11, 25*time.Hour)
+	a.ProcessDue()
+	wantFiles(t, dl, map[string]string{"Hells.Kitchen.US.S25E02v2.1080p.mkv": "other"})
+	wantFiles(t, filepath.Join(a.Config.ArchiveDir, "Futurama"), map[string]string{
+		"futurama.s14e10V2.mkv": "episode", "futurama.s14e10V2.en.srt": "en", "futurama.14x11v2.mkv": "next",
+	})
 }
 
 func TestUnlistedShowIsKept(t *testing.T) {
@@ -456,6 +484,11 @@ func TestReleaseShowName(t *testing.T) {
 		"Lanterns - S01E02 - Trust Fall":                           "Lanterns",
 		"1883 S01E01":                                              "1883",
 		"Some Movie (2010)":                                        "Some Movie (2010)",
+		"Show.Name.S01E05v2.1080p":                                 "Show Name",
+		"Show.Name.1x05V2":                                         "Show Name",
+		"Show.Name.S01E05[1080p]":                                  "Show Name",
+		"Show.Name.S01E05(1080p)":                                  "Show Name",
+		"Show Name (US) [S01E05] [1080p]":                          "Show Name (US)",
 	} {
 		if got := releaseShowName(in); got != want {
 			t.Errorf("releaseShowName(%q) = %q, want %q", in, got, want)

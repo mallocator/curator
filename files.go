@@ -27,14 +27,15 @@ const (
 	seasonNumber  = `(?:` + yearNumber + `|\d{1,2})`
 	episodeNumber = `\d{1,4}`
 	crossNumber   = `(?:\d{1,2}x\d{2,4}|` + yearNumber + `x\d{2})`
+	fileVersion   = `(?:v\d)?` // after the number: "S01E05v2" is a corrected release
 )
 
 // episodeToken finds "s14e10" / "s14.e10" / "14x10" in a normalized (lowercase, space-separated) name.
-var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(` + seasonNumber + `)\s?e(` + episodeNumber + `)|(` + crossNumber + `))(?:\s|e\d|$)`)
+var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(` + seasonNumber + `)\s?e(` + episodeNumber + `)|(` + crossNumber + `))` + fileVersion + `(?:\s|e\d|$)`)
 
 // nextEpisode finds a further episode right after an episode number in a lowercase name: "e02", "-e02", "-s14e02",
 // "-14x02", or "-02", where only a dash without spaces tells it from a number in the title.
-var nextEpisode = regexp.MustCompile(`^(?:[\s._-]{0,3}(?:s(` + seasonNumber + `)[\s._]?)?e(\d{2,4})|-(?:(` + seasonNumber + `)x)?(\d{2,4}))(?:[\W_]|e\d|$)`)
+var nextEpisode = regexp.MustCompile(`^` + fileVersion + `(?:[\s._-]{0,3}(?:s(` + seasonNumber + `)[\s._]?)?e(\d{2,4})|-(?:(` + seasonNumber + `)x)?(\d{2,4}))` + fileVersion + `(?:[\W_]|e\d|$)`)
 
 // maxBareStep is how far "-03" may be from the episode before it: "S14E01-1080" and "S14E01-2024" are no episodes.
 const maxBareStep = 3
@@ -103,7 +104,7 @@ func parseRelease(name string) (show string, season, episode, last int, ok bool)
 }
 
 // releaseToken finds the episode token in an unnormalized release name, for releaseShowName.
-var releaseToken = regexp.MustCompile(`(?i)[\s._-]+(?:s` + seasonNumber + `[\s._]?e` + episodeNumber + `|` + crossNumber + `)(?:[\s._-]|e\d|$)`)
+var releaseToken = regexp.MustCompile(`(?i)(?:[\s._-]+[\[({]?|[\[({])(?:s` + seasonNumber + `[\s._]?e` + episodeNumber + `|` + crossNumber + `)` + fileVersion + `(?:[\W_]|e\d|$)`)
 
 // trailingYear matches a release year after a show name ("Bad Monkey 2024").
 var trailingYear = regexp.MustCompile(`\s+\(?((?:19|20)\d{2})\)?$`)
@@ -155,7 +156,7 @@ func releaseYear(release, want string) (year int, ok bool) {
 const (
 	folderSep    = `[\s._\-\[\](){}]+`
 	folderCodec  = `(?:[xh][. ]?26[45]|hevc|avc|av1|xvid)`
-	folderMarker = `(?:s` + seasonNumber + `(?:[\s._]?e` + episodeNumber + `)?(?:-(?:s` + seasonNumber + `|e` + episodeNumber + `|\d{1,3}))?|` +
+	folderMarker = `(?:s` + seasonNumber + `(?:[\s._]?e` + episodeNumber + `)?` + fileVersion + `(?:-(?:s` + seasonNumber + `|e` + episodeNumber + `|\d{1,3})` + fileVersion + `)?|` +
 		`(?:seasons?|series)[\s._-]*\d{1,2}(?:-\d{1,2})?|\d{3,4}p|4k|uhd|blu-?ray|web-?dl|` +
 		`webrip|hdtv|` + folderCodec + `|(?:tvdb|tmdb)(?:id)?[-=\s]?\d+|imdb(?:id)?[-=\s]?tt\d+)`
 	folderDetail = `(?:` + folderMarker + `|web|bdrip|brrip|dvdrip|hdrip|remux|proper|repack|internal|complete|` +

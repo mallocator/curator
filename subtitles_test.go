@@ -173,6 +173,7 @@ func TestVideoFiles(t *testing.T) {
 	for _, n := range []string{
 		"Show - S01E01.mkv", "Show - S01E01.srt", "Show - S01E01.en.srt", "Show - S01E01.pt-BR.forced.ASS", "Show - S01E01.nfo",
 		"Show - S01E010.en.srt", "Show - S01E01-E02.en.srt", "Show - S01E01 Extra.en.srt", "Show - S01E01.S01E02.en.srt",
+		"Show - S01E01v2.en.srt", "Show - S01E01.S01E01v2.en.srt", "Show - S01E01.S01E02[1080p].en.srt",
 		"Show - S01E01.Extended.mkv", "Show - S01E01.Extended.en.srt", // belongs to the longer video name
 		"Show - S01E02.en.srt", "Other - S01E01.en.srt",
 	} {

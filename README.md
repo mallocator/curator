@@ -42,7 +42,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      If Sonarr has no file for the episode (downloaded by an RSS rule before the show moved to Sonarr), the tag of a monitored show applies to the file found by name, as below
      (unmonitored shows, e.g. added by an import list, are left alone).
    - Shows **not in Sonarr** (e.g. downloaded by qBittorrent RSS rules) can be listed in `ARCHIVE_SHOWS` or
-     `DELETE_SHOWS`. Their file is found in `SEARCH_DIRS` by release name (`Show.Name.S14E10...`, `1x10`, `S21E1085`, or a year as the season: `S2009E05`, `2009x05`;
+     `DELETE_SHOWS`. Their file is found in `SEARCH_DIRS` by release name (`Show.Name.S14E10...`, `1x10`, `S21E1085`, or a year as the season: `S2009E05`, `2009x05`, also with a version, `S01E05v2`;
      a file with several episodes, `S14E01-E02`, `S14E01E02` or `S14E01-02`, goes once any of them is watched),
      or by its folder if the file name has no show name (`Show S01/S01E02.mkv`; only a year, a season or release
      details may follow the name there, else the file is kept);

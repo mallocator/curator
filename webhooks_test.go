@@ -230,6 +230,8 @@ func TestDottedTitleEndingInEpisodeIsQueued(t *testing.T) {
 		"Futurama S14E01 1080p": "Futurama S14E01",
 		"Futurama.S14E01":       "Futurama S14E01",
 		"Futurama.14x01":        "Futurama S14E01",
+		"Futurama.S14E01v2":     "Futurama S14E01",
+		"Futurama.S14E01[720p]": "Futurama S14E01",
 		"One.Piece.S21E1085":    "One Piece S21E1085",
 		"One Piece - 21x1085":   "One Piece S21E1085",
 		"MythBusters.S2009E05":  "MythBusters S2009E05",
