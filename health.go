@@ -286,8 +286,8 @@ func (a *App) CheckDownloads() {
 			if act.kind == downloadSkip {
 				continue
 			}
+			settled[hash] = true // also when it's kept or fails: the next run tries again
 			if err := a.deletable(t.SavePath); err != nil {
-				settled[hash] = true
 				log.Printf("Downloads (%s): refusing to reject %s: %v", app.name, q.Title, err)
 				continue
 			}
@@ -303,7 +303,6 @@ func (a *App) CheckDownloads() {
 				log.Printf("Downloads: limit of %d removals reached, the rest waits for the next run", a.Config.SweepMaxRemove)
 				return
 			}
-			settled[hash] = true // also when it fails: the next run tries again
 			if a.applyDownload(app.name, app.arr, q, act) {
 				removed++
 			}

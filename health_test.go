@@ -23,6 +23,7 @@ type fakeQueue struct {
 	commands []map[string]any // POST /api/v3/command bodies
 	imported []string         // download IDs the history has an import for
 	noHist   bool             // the history request fails
+	asked    int              // history requests
 }
 
 // drop takes a queue item's download off the queue with all its entries, as Sonarr stops tracking it, and reports
@@ -42,6 +43,9 @@ func newFakeQueue(t *testing.T, items []map[string]any) (*fakeQueue, *httptest.S
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.URL.Path == "/api/v3/history" {
+			f.asked++
+		}
 		switch {
 		case r.URL.Path == "/api/v3/queue" && r.Method == http.MethodGet:
 			json.NewEncoder(w).Encode(map[string]any{"records": f.items})
@@ -403,6 +407,7 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 		fake  = "Caution: Found executable file with extension: '.exe'"
 		moved = "No files found are eligible for import"
 		tba   = "Episode has a TBA title and recently aired"
+		smpl  = "Sample"
 	)
 	// pack lists a download once per message, with IDs from first on.
 	pack := func(first int, download string, messages ...string) []map[string]any {
@@ -421,7 +426,10 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 		outside           bool // the torrent is outside DELETE_ROOTS
 		rejected, removed string
 		rescans           int
-		logs              []string // one per line
+		imported          []string // download IDs with an import in the history
+		noHist            bool     // the history request fails
+		asked             int      // history requests
+		logs              []string // one per line, "" for none
 	}{
 		{name: "fake", items: pack(1, "AAA", fake, fake, fake, fake), rejected: "1", logs: []string{"rejected Show S01"}},
 		{name: "dry run", items: pack(1, "AAA", fake, fake, fake, fake), dryRun: true, logs: []string{"would reject Show S01"}},
@@ -433,6 +441,11 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 		// without a download ID there is no torrent to check, so they are left alone and don't hide the pack after them
 		{name: "no download ID", items: append(pack(1, "", fake, fake), pack(5, "AAA", fake)...), rejected: "5",
 			logs: []string{"rejected Show S01"}},
+		{name: "samples", items: pack(1, "AAA", smpl, smpl, smpl), rejected: "1", asked: 1, logs: []string{"rejected Show S01"}},
+		{name: "samples, history unavailable", items: pack(1, "AAA", smpl, smpl, smpl), noHist: true, asked: 1,
+			logs: []string{"keeping Show S01, its import history can't be read"}},
+		{name: "samples, partly imported", items: pack(1, "AAA", smpl, smpl, smpl), imported: []string{"AAA"}, asked: 1,
+			logs: []string{""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -441,6 +454,7 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 				{Hash: "bbb", State: "stoppedUP", Progress: 1, SavePath: dl, Size: 1 << 30},
 			}, nil)
 			fs, ssrv := newFakeQueue(t, tt.items)
+			fs.imported, fs.noHist = tt.imported, tt.noHist
 			a := newTestApp(t)
 			a.Config.SweepMaxRemove, a.Config.DryRun = 10, tt.dryRun
 			a.Config.DeleteRoots = []string{dl}
@@ -456,6 +470,9 @@ func TestCheckDownloadsSeasonPack(t *testing.T) {
 			}
 			if got := strings.Join(fs.removed, ","); got != tt.removed || len(fs.commands) != tt.rescans {
 				t.Errorf("removed %q with %d rescans, want %q with %d", got, len(fs.commands), tt.removed, tt.rescans)
+			}
+			if fs.asked != tt.asked {
+				t.Errorf("asked the history %d times, want %d", fs.asked, tt.asked)
 			}
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 			if !slices.EqualFunc(lines, tt.logs, strings.Contains) {
