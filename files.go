@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,22 +32,59 @@ const (
 // episodeToken finds "s14e10" / "s14.e10" / "14x10" in a normalized (lowercase, space-separated) name.
 var episodeToken = regexp.MustCompile(`(?:^|\s)(?:s(` + seasonNumber + `)\s?e(` + episodeNumber + `)|(` + crossNumber + `))(?:\s|e\d|$)`)
 
-// parseRelease splits a release file name into the show name (lowercase, space-separated), season and episode.
-func parseRelease(name string) (show string, season, episode int, ok bool) {
+// nextEpisode finds a further episode right after an episode number in a lowercase name: "e02", "-e02", "-s14e02",
+// "-14x02", or "-02", where only a dash without spaces tells it from a number in the title.
+var nextEpisode = regexp.MustCompile(`^(?:[\s._-]{0,3}(?:s(` + seasonNumber + `)[\s._]?)?e(\d{2,4})|-(?:(` + seasonNumber + `)x)?(\d{2,4}))(?:[\W_]|e\d|$)`)
+
+// maxBareStep is how far "-03" may be from the episode before it: "S14E01-1080" and "S14E01-2024" are no episodes.
+const maxBareStep = 3
+
+// lastEpisode returns the last episode of a file with several, or episode. rest is the lowercase name after it.
+func lastEpisode(rest string, season, episode int) int {
+	for {
+		m := nextEpisode.FindStringSubmatchIndex(rest)
+		if m == nil {
+			return episode
+		}
+		seasonAt, numberAt, step := m[2:4], m[4:6], math.MaxInt16
+		if numberAt[0] < 0 {
+			seasonAt, numberAt, step = m[6:8], m[8:10], maxBareStep
+		}
+		if seasonAt[0] >= 0 {
+			if n, _ := strconv.Atoi(rest[seasonAt[0]:seasonAt[1]]); n != season {
+				return episode
+			}
+		}
+		next, _ := strconv.Atoi(rest[numberAt[0]:numberAt[1]])
+		if next <= episode || next > episode+step {
+			return episode
+		}
+		episode, rest = next, rest[numberAt[1]:]
+	}
+}
+
+// parseRelease splits a release file name into the show name (lowercase, space-separated), season, episode and, for a
+// file with several, its last episode (else the same).
+func parseRelease(name string) (show string, season, episode, last int, ok bool) {
 	// The file extension stays: it can't match episodeToken, and in a title ("Futurama.S14E01") the last part isn't one.
 	base := strings.ToLower(name)
-	var b strings.Builder
-	for _, r := range base {
+	norm := " "
+	ends := []int{0} // for each byte of norm, where its character ends in base
+	for i, r := range base {
+		c := " "
 		if isTitleRune(r) || r == '\'' || r == '&' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte(' ')
+			c = string(r)
+		} else if strings.HasSuffix(norm, " ") {
+			continue
+		}
+		norm += c
+		for range len(c) {
+			ends = append(ends, i+len(c))
 		}
 	}
-	norm := " " + strings.Join(strings.Fields(b.String()), " ") + " "
 	m := episodeToken.FindStringSubmatchIndex(norm)
 	if m == nil {
-		return "", 0, 0, false
+		return "", 0, 0, 0, false
 	}
 	sub := func(i int) string {
 		if m[2*i] < 0 {
@@ -54,13 +92,14 @@ func parseRelease(name string) (show string, season, episode int, ok bool) {
 		}
 		return norm[m[2*i]:m[2*i+1]]
 	}
-	s, e := sub(1), sub(2)
+	s, e, end := sub(1), sub(2), m[5]
 	if s == "" {
 		s, e, _ = strings.Cut(sub(3), "x")
+		end = m[7]
 	}
 	season, _ = strconv.Atoi(s)
 	episode, _ = strconv.Atoi(e)
-	return strings.TrimSpace(norm[:m[0]]), season, episode, true
+	return strings.TrimSpace(norm[:m[0]]), season, episode, lastEpisode(base[ends[end-1]:], season, episode), true
 }
 
 // releaseToken finds the episode token in an unnormalized release name, for releaseShowName.
@@ -138,8 +177,8 @@ func folderShowName(folder string) string {
 	return folder
 }
 
-// findEpisodeFiles returns the video files below dirs whose release name matches the show and episode. unclear are
-// those that may be, or are, of another show with the same name.
+// findEpisodeFiles returns the video files below dirs whose release name matches the show and episode, also
+// as one of several in the file. unclear are those that may be, or are, of another show with the same name.
 func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, unclear []string) {
 	want, _ := splitYear(it.Series)
 	var found []string
@@ -161,8 +200,8 @@ func findEpisodeFiles(dirs []string, it PendingItem, show watchedShow) (files, u
 			if slices.Contains(found, path) {
 				return nil // dirs can lie inside each other
 			}
-			name, s, e, ok := parseRelease(d.Name())
-			if !ok || s != it.Season || e != it.Episode {
+			name, s, first, last, ok := parseRelease(d.Name())
+			if !ok || s != it.Season || it.Episode < first || it.Episode > last {
 				return nil
 			}
 			if name == "" { // the show name is in the parent folder only ("Show S01/S01E02.mkv")

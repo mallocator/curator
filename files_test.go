@@ -32,7 +32,7 @@ func TestParseRelease(t *testing.T) {
 		{"One.Piece.1920x1080.S21E1085.mkv", "onepiece1920x1080", 21, 1085},
 	}
 	for _, c := range cases {
-		show, s, e, ok := parseRelease(c.name)
+		show, s, e, _, ok := parseRelease(c.name)
 		if show = normalizeTitle(show); !ok || show != c.show || s != c.season || e != c.epnum {
 			t.Errorf("parseRelease(%q) = %q %d %d %v, want %q %d %d", c.name, show, s, e, ok, c.show, c.season, c.epnum)
 		}
@@ -45,7 +45,7 @@ func TestParseRelease(t *testing.T) {
 		"Snatch.720x480.mkv",
 		"Snatch.2000x264.mkv", // a year and a codec
 	} {
-		if show, s, e, ok := parseRelease(name); ok {
+		if show, s, e, _, ok := parseRelease(name); ok {
 			t.Errorf("movie %q was read as %q season %d episode %d", name, show, s, e)
 		}
 		if got := releaseShowName(name); got != name {
@@ -81,6 +81,77 @@ func TestLongNumbersFoundByName(t *testing.T) {
 			_, err := os.Stat(filepath.Join(dl, name))
 			if deleted := os.IsNotExist(err); deleted != slices.Contains(tc.deleted, i) {
 				t.Errorf("%s S%dE%d watched: %s deleted: %v", tc.show, tc.season, tc.episode, name, deleted)
+			}
+		}
+	}
+}
+
+func TestLastEpisode(t *testing.T) {
+	for name, want := range map[string]int{
+		"Futurama.S14E01-E02.1080p.mkv":           2,
+		"Futurama.S14E01E02.1080p.mkv":            2,
+		"Futurama.S14E01-02.1080p.mkv":            2,
+		"Futurama.S14E01-E03.1080p.mkv":           3,
+		"Futurama.S14E01E02E03.1080p.mkv":         3,
+		"Futurama.S14E01-02-03.1080p.mkv":         3,
+		"Futurama S14E01 - E02.mkv":               2,
+		"Futurama.S14E01-S14E02.mkv":              2,
+		"Futurama - 14x01-02 - Title.mkv":         2,
+		"Futurama - 14x01-14x02.mkv":              2,
+		"Futurama.S02E01-S02E02-S02E03.mkv":       3,
+		"[GRP] Futurama - S14E01-E02 [1080p].mkv": 2,
+		"One.Piece.S21E1085-1086.mkv":             1086,
+		"Futurama.S14E01.1080p.mkv":               1,
+		"Futurama.S14E01-1080p.mkv":               1,
+		"Futurama.S14E01-1080.mkv":                1,
+		"Futurama.S14E01 02 Title.mkv":            1,
+		"Futurama.S14E01 - 02 Title.mkv":          1,
+		"Futurama.S14E01.2024.mkv":                1,
+		"Futurama.S14E01-2024.mkv":                1,
+		"Futurama.S14E01-02-2024.mkv":             2,
+		"Futurama.S14E01-10bit.mkv":               1,
+		"Futurama.S14E01-5.1.mkv":                 1,
+		"Futurama.S14E05-E02.mkv":                 5,
+		"Futurama.S14E01-S15E02.mkv":              1,
+		"Futurama.S14E01-1920x1080.mkv":           1,
+	} {
+		if _, _, _, last, ok := parseRelease(name); !ok || last != want {
+			t.Errorf("parseRelease(%q): last episode %d %v, want %d", name, last, ok, want)
+		}
+	}
+}
+
+// Watching any episode of a file with several takes the file, like for files known to Sonarr.
+func TestDoubleEpisodeByName(t *testing.T) {
+	for _, tc := range []struct {
+		episodes string
+		watched  int
+		found    bool
+	}{
+		{"S14E01-E02", 1, true}, {"S14E01-E02", 2, true}, {"S14E01-E02", 3, false},
+		{"S14E01E02", 1, true}, {"S14E01E02", 2, true}, {"S14E01E02", 3, false},
+		{"S14E01-02", 1, true}, {"S14E01-02", 2, true}, {"S14E01-02", 3, false},
+		{"S14E01-E03", 2, true}, {"S14E01-E03", 3, true}, {"S14E01-E03", 4, false},
+		{"S14E01E03", 2, true}, {"S14E01E03", 4, false},
+		{"S14E01-03", 2, true}, {"S14E01-03", 4, false},
+		{"S14E02-E03", 1, false},
+	} {
+		for _, action := range []string{"archive", "delete"} {
+			a, dl := nameRuleApp(t)
+			a.Config.ArchiveShows, a.Config.DeleteShows = []string{"Futurama"}, nil
+			if action == "delete" {
+				a.Config.ArchiveShows, a.Config.DeleteShows = nil, []string{"Futurama"}
+			}
+			file := "Futurama." + tc.episodes + ".1080p.mkv"
+			writeTestFile(t, filepath.Join(dl, file), "x")
+			watch(a, "Futurama", 14, tc.watched, 25*time.Hour)
+			a.ProcessDue()
+			if gone := len(filesBelow(t, dl)) == 0; gone != tc.found {
+				t.Errorf("%s, E%02d watched, %s: file gone: %v", file, tc.watched, action, gone)
+			}
+			_, err := os.Stat(filepath.Join(a.Config.ArchiveDir, "Futurama", file))
+			if archived := err == nil; archived != (tc.found && action == "archive") {
+				t.Errorf("%s, E%02d watched, %s: archived: %v", file, tc.watched, action, archived)
 			}
 		}
 	}

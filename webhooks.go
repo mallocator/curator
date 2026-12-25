@@ -209,7 +209,7 @@ func (a *App) handlePlex(w http.ResponseWriter, r *http.Request) {
 // movieOrEpisode turns a watched "movie" into an episode when its title is a release name ("Show S17E01 ..."):
 // loose episode files in a download folder show up as movies in Jellyfin's mixed libraries and Plex movie libraries.
 func movieOrEpisode(source, title string) WatchEvent {
-	if show, season, episode, ok := parseRelease(title); ok && show != "" {
+	if show, season, episode, _, ok := parseRelease(title); ok && show != "" {
 		return WatchEvent{Source: source, Type: "episode", Series: releaseShowName(title), Season: season, Episode: episode, Title: title}
 	}
 	return WatchEvent{Source: source, Type: "movie", Title: title}
