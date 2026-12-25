@@ -13,6 +13,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    Jellyfin's mixed libraries and Plex movie libraries. So does a Jellyfin `Video`, or an `Episode` without a series,
    with such a title. With any other title these two are logged (and get their marker file) when the webhook reports
    them, but never count as a movie: Jellyfin lists a film's extras as `Video`, often with the film's title and year.
+   An episode's extra is a `Video` too, named after the episode, and doesn't count as the episode: curator goes by the
+   title's ending (`-behindthescenes`, `-deleted`, `-sample` and Jellyfin's other extra suffixes) and by what Jellyfin
+   says about the item. For a webhook it asks Jellyfin, if configured, with the payload's `ItemId` and `UserId`; without
+   an answer the `Video` isn't queued (logged), and the watched poll queues it later if it is a loose episode.
    **Watched poll** (every `WATCHED_POLL_INTERVAL`): webhooks get lost (a client reports a wrong stop position, the
    container restarts), so curator also asks the servers which episodes are *marked* watched: every Jellyfin user,
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't
@@ -303,7 +307,7 @@ configured, also feed their `/metrics` gauges.
 | `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go (an empty folder setting disables it); the tag's case doesn't matter |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
 | `MERGE_STATE_FILE` | `/data/merges.json` | Archived versions waiting for their merge in Jellyfin |
-| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | | Jellyfin, needs both: the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Jellyfin doesn't answer, they wait), favourites and version merging for the movie archive (7), played marks for the upgrade search (10), the existing versions of a movie reported in Seerr (12). The webhook works without them |
+| `JELLYFIN_URL`, `JELLYFIN_API_KEY` | | Jellyfin, needs both: the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Jellyfin doesn't answer, they wait), favourites and version merging for the movie archive (7), played marks for the upgrade search (10), the existing versions of a movie reported in Seerr (12), whether a `Video` from the webhook is an extra (1). The webhook works without them |
 | `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
 | `RADARR_URL`, `RADARR_API_KEY` | | Radarr: deleting watched movies (step 3, with `MOVIE_DELETE_USERS`), per-user movie folders (4), the collection rule (5), the movie archive (7, with `MOVIE_ARCHIVE_DIR`), download health (8), upgrade search and import checks for movies (10, 11), better movie versions through Seerr (12) |

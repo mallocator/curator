@@ -206,7 +206,7 @@ func (j *Jellyfin) PlayedEpisodes(since time.Time) ([]polledWatch, error) {
 }
 
 // PlayedMoviesSince returns the movies each Jellyfin user marked played since the given time, with the loose episode
-// files Jellyfin lists as a plain Video. Other Videos, such as a film's extras, are left out (jellyfinItem).
+// files Jellyfin lists as a plain Video. Extras and other Videos are left out (jellyfinItem).
 func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 	users, err := j.users()
 	if err != nil {
@@ -218,6 +218,7 @@ func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 			Items []struct {
 				ID          string            `json:"Id"`
 				Type        string            `json:"Type"`
+				ExtraType   string            `json:"ExtraType"`
 				Name        string            `json:"Name"`
 				Year        int               `json:"ProductionYear"`
 				ProviderIds map[string]string `json:"ProviderIds"`
@@ -240,7 +241,7 @@ func (j *Jellyfin) PlayedMoviesSince(since time.Time) ([]polledWatch, error) {
 			if at.Before(since) {
 				break
 			}
-			if jellyfinItem(it.Type, it.Name).Type == "video" {
+			if it.ExtraType != "" || jellyfinItem(it.Type, it.Name).Type == "video" {
 				continue
 			}
 			out = append(out, polledWatch{Source: "jellyfin", User: u.Name, ItemID: it.ID, Movie: true, Title: it.Name,

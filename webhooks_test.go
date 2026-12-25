@@ -271,3 +271,54 @@ func TestPlexMarkerDoesNotFollowSymlinkOut(t *testing.T) {
 		t.Fatalf("marker written outside OutputDir: %v", err)
 	}
 }
+
+// An episode's extra is a Video named after the episode: watching it must not queue the episode.
+func TestJellyfinExtraIsNotTheEpisode(t *testing.T) {
+	const ids = `,"ItemId":"i1","UserId":"u1"`
+	for name, tc := range map[string]struct {
+		itemType, title, ids string
+		answer               string // Jellyfin's item; "" fails, "off" means Jellyfin isn't configured
+		queued               bool
+	}{
+		"suffix, Jellyfin off":        {"Video", "Show S17E01-behindthescenes", ids, "off", false},
+		"suffix, no ExtraType":        {"Video", "Show S17E01-behindthescenes", ids, `{"Id":"i1"}`, false},
+		"numbered suffix":             {"Video", "Show S17E01 - Pub-Deleted2", ids, "off", false},
+		"ExtraType":                   {"Video", "Show S17E01", ids, `{"Id":"i1","ExtraType":"DeletedScene"}`, false},
+		"lookup fails":                {"Video", "Show S17E01 1080p", ids, "", false},
+		"answer without an item":      {"Video", "Show S17E01 1080p", ids, `{}`, false},
+		"payload without ids":         {"Video", "Show S17E01 1080p", "", `{"Id":"i1"}`, false},
+		"loose file":                  {"Video", "Show S17E01 1080p", ids, `{"Id":"i1"}`, true},
+		"loose file, Jellyfin off":    {"Video", "Show S17E01 1080p", "", "off", true},
+		"loose Movie needs no lookup": {"Movie", "Show S17E01 1080p", ids, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(t)
+			if tc.answer != "off" {
+				jf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tc.answer == "" || r.URL.Path != "/Users/u1/Items/i1" {
+						http.Error(w, "down", http.StatusServiceUnavailable)
+						return
+					}
+					fmt.Fprint(w, tc.answer)
+				}))
+				t.Cleanup(jf.Close)
+				a.Jellyfin = NewJellyfin(jf.URL, "k")
+			}
+			a.Routes().ServeHTTP(httptest.NewRecorder(), jellyfinRequest(fmt.Sprintf(
+				`{"NotificationType":"PlaybackStop","ItemType":%q,"Name":%q,"PlayedToCompletion":true%s}`, tc.itemType, tc.title, tc.ids)))
+			items := a.Queue.Items()
+			if !tc.queued {
+				if len(items) != 0 {
+					t.Errorf("queued %+v, want nothing", items)
+				}
+				if _, err := os.Stat(filepath.Join(a.Config.OutputDir, tc.title+".json")); err != nil {
+					t.Errorf("marker file: %v", err)
+				}
+				return
+			}
+			if len(items) != 1 || items[0].Series != "Show" || items[0].Season != 17 || items[0].Episode != 1 {
+				t.Errorf("queued %+v, want Show S17E01", items)
+			}
+		})
+	}
+}

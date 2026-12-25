@@ -222,6 +222,39 @@ func TestWatchedPollSkipsUnfinishedPlexItems(t *testing.T) {
 	}
 }
 
+// An episode's extra is a Video named after the episode: watching it must not queue the episode.
+func TestWatchedPollSkipsExtras(t *testing.T) {
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		title, extraType string
+		want             []string
+	}{
+		{"Show S17E01-behindthescenes", "BehindTheScenes", nil},
+		{"Show S17E01", "DeletedScene", nil},
+		{"Show S17E01-deleted", "", nil},
+		{"Show S17E01 1080p", "", []string{"Show S17E01 11:00"}},
+	} {
+		t.Run(tc.title+" "+tc.extraType, func(t *testing.T) {
+			f := &fakeServers{}
+			jf, px := f.start(t)
+			a := pollApp(t, jf, px, now)
+			a.WatchedPoll() // baseline
+			item := map[string]any{"Id": "x", "Type": "Video", "Name": tc.title,
+				"UserData": map[string]any{"LastPlayedDate": now.Add(-time.Hour).Format(time.RFC3339Nano)}}
+			if tc.extraType != "" {
+				item["ExtraType"] = tc.extraType
+			}
+			f.mu.Lock()
+			f.jellyfin = []map[string]any{item}
+			f.mu.Unlock()
+			a.WatchedPoll()
+			if got := queued(a); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("queued %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A damaged seen file must be reported and start over like a first run; a missing one is a first run without an error.
 func TestWatchedPollSeenFile(t *testing.T) {
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)

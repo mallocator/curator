@@ -106,6 +106,24 @@ func tmdbID(providerIDs map[string]string) int {
 	return 0
 }
 
+// isExtra reports whether Jellyfin lists an item as an extra (deleted scene, behind the scenes, ...).
+func (j *Jellyfin) isExtra(userID, itemID string) (bool, error) {
+	if userID == "" || itemID == "" {
+		return false, errors.New("the webhook has no ItemId or no UserId")
+	}
+	var item struct {
+		ID        string `json:"Id"`
+		ExtraType string `json:"ExtraType"`
+	}
+	if err := j.get("/Users/"+url.PathEscape(userID)+"/Items/"+url.PathEscape(itemID), &item); err != nil {
+		return false, err
+	}
+	if item.ID == "" {
+		return false, errors.New("jellyfin answered without an item")
+	}
+	return item.ExtraType != "", nil
+}
+
 // favoriteMovie is a movie marked as favourite that Jellyfin didn't identify.
 type favoriteMovie struct {
 	Name string

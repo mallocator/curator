@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,6 +113,8 @@ type JellyfinWebhookPayload struct {
 	NotificationType   string `json:"NotificationType"`
 	Username           string `json:"NotificationUsername"`
 	Title              string `json:"Name"`
+	ItemID             string `json:"ItemId"`
+	UserID             string `json:"UserId"`
 	SeriesName         string `json:"SeriesName"`
 	SeasonNumber       int    `json:"SeasonNumber"`
 	EpisodeNumber      int    `json:"EpisodeNumber"`
@@ -217,10 +220,39 @@ func movieOrEpisode(source, title string) WatchEvent {
 
 // jellyfinItem is movieOrEpisode for a Jellyfin item: only a Movie is a movie. Jellyfin lists extras as Video, often with
 // their film's title and year, and the TMDB id of an Episode is an episode's: either could match a film nobody watched.
+// An episode's extra is a Video named after the episode; one that its title gives away doesn't count as the episode.
 func jellyfinItem(itemType, title string) WatchEvent {
 	e := movieOrEpisode("jellyfin", title)
-	if e.Type == "movie" && itemType != "Movie" {
-		e.Type = "video"
+	if e.Type == "movie" && itemType != "Movie" || itemType == "Video" && hasExtraSuffix(title) {
+		return WatchEvent{Source: "jellyfin", Type: "video", Title: title}
+	}
+	return e
+}
+
+// extraSuffixes end the file names of extras (VideoExtraRules in Jellyfin's NamingOptions.cs).
+var extraSuffixes = []string{"-trailer", ".trailer", "_trailer", "- trailer", "-sample", ".sample", "_sample", "- sample",
+	"-scene", "-clip", "-interview", "-behindthescenes", "-deleted", "-deletedscene", "-featurette", "-short", "-extra", "-other"}
+
+// hasExtraSuffix reports whether a title ends like an extra's file name, also numbered ("-deleted2").
+func hasExtraSuffix(title string) bool {
+	title = strings.ToLower(strings.TrimRight(title, "0123456789"))
+	return slices.ContainsFunc(extraSuffixes, func(s string) bool { return strings.HasSuffix(title, s) })
+}
+
+// jellyfinWebhookItem is jellyfinItem for a webhook. The payload doesn't say whether a Video is an extra, and the title
+// may not either (Jellyfin cuts it at the first release tag), so Jellyfin is asked. Without an answer the Video doesn't
+// count: the watched poll finds a loose episode later, a deleted episode doesn't come back.
+func (a *App) jellyfinWebhookItem(p JellyfinWebhookPayload) WatchEvent {
+	e := jellyfinItem(p.ItemType, p.Title)
+	if p.ItemType != "Video" || e.Type != "episode" || a.Jellyfin == nil {
+		return e
+	}
+	extra, err := a.Jellyfin.isExtra(p.UserID, p.ItemID)
+	if err != nil {
+		log.Printf("Jellyfin: can't tell whether %s is an extra, leaving it to the watched poll: %v", p.Title, err)
+	}
+	if extra || err != nil {
+		return WatchEvent{Source: "jellyfin", Type: "video", Title: p.Title}
 	}
 	return e
 }
@@ -255,7 +287,7 @@ func (a *App) handleJellyfin(w http.ResponseWriter, r *http.Request) {
 		a.Watched(WatchEvent{Source: "jellyfin", Type: "episode", Series: p.SeriesName,
 			Season: p.SeasonNumber, Episode: p.EpisodeNumber, Title: p.Title, User: p.Username})
 	case p.ItemType == "Movie" || p.ItemType == "Video" || p.ItemType == "Episode":
-		e := jellyfinItem(p.ItemType, p.Title)
+		e := a.jellyfinWebhookItem(p)
 		e.User = p.Username
 		if e.Type == "movie" {
 			e.Year = p.Year
