@@ -269,7 +269,7 @@ func TestWatchedPollQueuesLooseEpisodes(t *testing.T) {
 		movies       bool // an item with another title is a movie
 	}{
 		{"jellyfin Movie", "jellyfin", jfItem("Movie"), jfItems, true},
-		{"jellyfin Video", "jellyfin", jfItem("Video"), jfItems, true},
+		{"jellyfin Video", "jellyfin", jfItem("Video"), jfItems, false},
 		{"jellyfin Episode without a series", "jellyfin", jfItem("Episode"), jfItems, false},
 		{"plex", "plex", plexMovie, func(f *fakeServers) *[]map[string]any { return &f.plex }, true},
 	} {

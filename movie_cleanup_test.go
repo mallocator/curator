@@ -215,6 +215,66 @@ func TestMovieWebhooksCarryTmdb(t *testing.T) {
 	}
 }
 
+// Jellyfin lists a film's extras as Video, often with the film's title and year, and an Episode without a series carries
+// an episode's TMDB id: watching one must not delete the film it resembles.
+func TestJellyfinItemsThatAreNoMoviesKeepTheFilm(t *testing.T) {
+	for name, tc := range map[string]struct {
+		itemType, title string
+		year            int
+		tmdb            string
+		deleted         string
+		marker          string
+	}{
+		"movie":                       {"Movie", "Runner", 2026, "1377237", "1", "Runner.json"},
+		"video without id and year":   {"Video", "Runner", 0, "", "", "Runner.json"},
+		"video with the film's year":  {"Video", "Runner", 2026, "", "", "Runner.json"},
+		"episode without a series":    {"Episode", "Pilot", 0, "1377237", "", "Pilot.json"},
+		"episode named like the film": {"Episode", "Runner", 2026, "", "", "Runner.json"},
+	} {
+		item := map[string]any{"Id": "x", "Type": tc.itemType, "Name": tc.title, "ProviderIds": map[string]string{"Tmdb": tc.tmdb}}
+		hook := map[string]any{"NotificationType": "PlaybackStop", "ItemType": tc.itemType, "Name": tc.title,
+			"Provider_tmdb": tc.tmdb, "PlayedToCompletion": true, "NotificationUsername": "mallox"}
+		if tc.year != 0 {
+			item["ProductionYear"], hook["Year"] = tc.year, tc.year
+		}
+		check := func(t *testing.T, a *App, f *fakeRadarrMovies) {
+			t.Helper()
+			if got := len(a.Queue.Items()); (got == 1) != (tc.deleted != "") {
+				t.Errorf("queue %+v", a.Queue.Items())
+			}
+			later := time.Now().Add(30 * time.Hour)
+			a.Now = func() time.Time { return later }
+			a.ProcessDue()
+			if f.deletedIDs() != tc.deleted {
+				t.Errorf("deleted %q, want %q", f.deletedIDs(), tc.deleted)
+			}
+		}
+		t.Run("webhook "+name, func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			body, _ := json.Marshal(hook)
+			a.handleJellyfin(httptest.NewRecorder(), jellyfinRequest(string(body)))
+			if _, err := os.Stat(filepath.Join(a.Config.OutputDir, tc.marker)); err != nil {
+				t.Errorf("marker file: %v", err)
+			}
+			check(t, a, f)
+		})
+		t.Run("poll "+name, func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			item["UserData"] = map[string]any{"LastPlayedDate": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+			jf, _ := (&fakeServers{jellyfin: []map[string]any{item}}).start(t)
+			a.Config.WatchedLookback, a.Config.WatchedMaxAge, a.Config.WatchedBurstMax = 48*time.Hour, 4*time.Hour, 3
+			a.Config.WatchedSeenFile = filepath.Join(t.TempDir(), "seen.json")
+			if err := os.WriteFile(a.Config.WatchedSeenFile, []byte("{}"), 0o644); err != nil { // not the first run
+				t.Fatal(err)
+			}
+			a.Jellyfin = NewJellyfin(jf.URL, "k")
+			a.WatchedPoll()
+			a.Jellyfin = nil // the fake has no sessions: the playing check would keep every film
+			check(t, a, f)
+		})
+	}
+}
+
 func TestQueueFileKeepsMovies(t *testing.T) {
 	a, _, _ := movieApp(t)
 	watchMovie(a, "mallox", "Runner", 2026, 1377237, time.Hour)
@@ -236,7 +296,7 @@ func TestWatchedPollQueuesMovies(t *testing.T) {
 			json.NewEncoder(w).Encode([]map[string]string{{"Id": "u1", "Name": "mallox"}})
 		case strings.HasSuffix(r.URL.Path, "/Items") && r.URL.Query().Get("IncludeItemTypes") == "Movie,Video":
 			json.NewEncoder(w).Encode(map[string]any{"Items": []map[string]any{
-				{"Id": "m1", "Name": "Runner", "ProductionYear": 2026, "ProviderIds": map[string]string{"Tmdb": "1377237"},
+				{"Id": "m1", "Type": "Movie", "Name": "Runner", "ProductionYear": 2026, "ProviderIds": map[string]string{"Tmdb": "1377237"},
 					"UserData": map[string]any{"LastPlayedDate": now.Add(-time.Hour).Format(time.RFC3339Nano)}},
 			}})
 		default:

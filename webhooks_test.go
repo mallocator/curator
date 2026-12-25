@@ -213,24 +213,30 @@ func TestLooseEpisodeReportedAsMovieIsQueued(t *testing.T) {
 
 // Jellyfin cuts a loose file's name at the first release tag, so the title can end with the episode number.
 func TestDottedTitleEndingInEpisodeIsQueued(t *testing.T) {
+	jellyfinItem := func(itemType string) func(title string) *http.Request {
+		return func(title string) *http.Request {
+			return jellyfinRequest(fmt.Sprintf(`{"NotificationType":"PlaybackStop","ItemType":%q,"Name":%q,"PlayedToCompletion":true}`, itemType, title))
+		}
+	}
 	requests := map[string]func(title string) *http.Request{
-		"jellyfin": func(title string) *http.Request {
-			return jellyfinRequest(fmt.Sprintf(`{"NotificationType":"PlaybackStop","ItemType":"Movie","Name":%q,"PlayedToCompletion":true}`, title))
-		},
+		"jellyfin Movie":   jellyfinItem("Movie"),
+		"jellyfin Video":   jellyfinItem("Video"),
+		"jellyfin Episode": jellyfinItem("Episode"), // without a series
 		"plex": func(title string) *http.Request {
 			return plexRequest(t, fmt.Sprintf(`{"event":"media.scrobble","Metadata":{"type":"movie","title":%q}}`, title))
 		},
 	}
 	for title, want := range map[string]string{
-		"Futurama.S14E01":      "Futurama S14E01",
-		"Futurama.14x01":       "Futurama S14E01",
-		"One.Piece.S21E1085":   "One Piece S21E1085",
-		"One Piece - 21x1085":  "One Piece S21E1085",
-		"MythBusters.S2009E05": "MythBusters S2009E05",
-		"MythBusters.2009x05":  "MythBusters S2009E05",
-		"Mr. Nobody":           "",
-		"Vol.2":                "",
-		"Snatch.1920x1080":     "",
+		"Futurama S14E01 1080p": "Futurama S14E01",
+		"Futurama.S14E01":       "Futurama S14E01",
+		"Futurama.14x01":        "Futurama S14E01",
+		"One.Piece.S21E1085":    "One Piece S21E1085",
+		"One Piece - 21x1085":   "One Piece S21E1085",
+		"MythBusters.S2009E05":  "MythBusters S2009E05",
+		"MythBusters.2009x05":   "MythBusters S2009E05",
+		"Mr. Nobody":            "",
+		"Vol.2":                 "",
+		"Snatch.1920x1080":      "",
 	} {
 		for source, request := range requests {
 			a := newTestApp(t)

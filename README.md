@@ -11,7 +11,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    A "movie" whose title is a release name (`Show S17E01 ...`) counts as that episode, from the webhooks and the
    watched poll, also without `MOVIE_DELETE_USERS`: loose episode files in a download folder show up as movies in
    Jellyfin's mixed libraries and Plex movie libraries. So does a Jellyfin `Video`, or an `Episode` without a series,
-   with such a title.
+   with such a title. With any other title these two are logged (and get their marker file) when the webhook reports
+   them, but never count as a movie: Jellyfin lists a film's extras as `Video`, often with the film's title and year.
    **Watched poll** (every `WATCHED_POLL_INTERVAL`): webhooks get lost (a client reports a wrong stop position, the
    container restarts), so curator also asks the servers which episodes are *marked* watched: every Jellyfin user,
    and the Plex owner account (other Plex accounts rely on the webhook). Marks since `WATCHED_LOOKBACK` it hasn't

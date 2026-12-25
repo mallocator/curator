@@ -57,7 +57,7 @@ func (a *App) now() time.Time {
 // WatchEvent is a finished viewing reported by Plex or Jellyfin.
 type WatchEvent struct {
 	Source  string // "plex" or "jellyfin"
-	Type    string // "episode" or "movie"
+	Type    string // "episode", "movie" or "video" (neither: logged, never queued)
 	Series  string // episodes only
 	Season  int
 	Episode int
@@ -215,6 +215,16 @@ func movieOrEpisode(source, title string) WatchEvent {
 	return WatchEvent{Source: source, Type: "movie", Title: title}
 }
 
+// jellyfinItem is movieOrEpisode for a Jellyfin item: only a Movie is a movie. Jellyfin lists extras as Video, often with
+// their film's title and year, and the TMDB id of an Episode is an episode's: either could match a film nobody watched.
+func jellyfinItem(itemType, title string) WatchEvent {
+	e := movieOrEpisode("jellyfin", title)
+	if e.Type == "movie" && itemType != "Movie" {
+		e.Type = "video"
+	}
+	return e
+}
+
 func (a *App) handleJellyfin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -245,7 +255,7 @@ func (a *App) handleJellyfin(w http.ResponseWriter, r *http.Request) {
 		a.Watched(WatchEvent{Source: "jellyfin", Type: "episode", Series: p.SeriesName,
 			Season: p.SeasonNumber, Episode: p.EpisodeNumber, Title: p.Title, User: p.Username})
 	case p.ItemType == "Movie" || p.ItemType == "Video" || p.ItemType == "Episode":
-		e := movieOrEpisode("jellyfin", p.Title)
+		e := jellyfinItem(p.ItemType, p.Title)
 		e.User = p.Username
 		if e.Type == "movie" {
 			e.Year = p.Year
