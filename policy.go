@@ -226,6 +226,7 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 	if err := a.Sonarr.Unmonitor(episodeIDs); err != nil {
 		return false, fmt.Errorf("keeping the file until Sonarr stops monitoring the episode: %w", err)
 	}
+	a.unmonitored.add(episodeIDs, a.now())
 	if err := a.Sonarr.DeleteEpisodeFile(file.ID); err != nil {
 		return false, fmt.Errorf("unmonitored the episode, but deleting its file failed: %w", err)
 	}

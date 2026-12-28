@@ -45,6 +45,8 @@ type App struct {
 	merges     *mergeLog // archived movies to merge in Jellyfin once it has scanned them (movies.go)
 	mergesOnce sync.Once
 
+	unmonitored unmonitoredEpisodes // episodes to read back in Sonarr (unmonitored.go)
+
 	dryRunLogged map[string]bool // queue keys whose action a dry run has logged (policy.go); only ProcessDue uses it
 }
 

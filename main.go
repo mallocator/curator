@@ -175,7 +175,7 @@ func main() {
 	}
 
 	removeStandaloneStaging(config) // before the archive loops: copies killed by the last stop
-	go loop(config.CheckInterval, func() { app.Route(); app.ProcessDue(); app.ArchiveMovies() })
+	go loop(config.CheckInterval, func() { app.CheckUnmonitored(); app.Route(); app.ProcessDue(); app.ArchiveMovies() })
 	if app.Qbt != nil && config.SweepInterval > 0 {
 		go loop(config.SweepInterval, func() { app.Sweep(); app.CheckDownloads() })
 	}

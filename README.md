@@ -36,6 +36,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      episode with its name (`<episode>.en.srt`) are archived too, under the archived episode's name (also for files found by name, below); a different file of
      that name in the archive is never overwritten: the copy fails and the episode stays (see "When it fails"). Both tags
      unmonitor the episode before the delete, so Sonarr won't fetch it again; while that fails, the file stays.
+     A series refresh in Sonarr at that moment can monitor it again, so for half an hour curator reads the episode back
+     every `CHECK_INTERVAL` and unmonitors it again, once (log `probably a series refresh`).
      A file with two episodes (`S01E01-E02`) goes once either is watched, and both are unmonitored.
      A file that is already in an archive folder or in `PROTECTED_DIRS` stays as it is: not copied again, deleted or
      unmonitored (log `already in the archive`).
@@ -203,7 +205,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    the profile allows (720p for a 1080p profile, 1080p for a 4K-only one). When the app refuses a grab (the indexer no
    longer has the release, for example), curator tries the next release that qualifies, at most 5 per search; if all are
    refused, the next search comes after the usual interval. Watched items (pending queue,
-   Jellyfin played marks; a file with two episodes, `S01E01-E02`, counts as watched once either is) and files playing
+   Jellyfin played marks, episodes unmonitored in the last half hour; a file with two episodes, `S01E01-E02`, counts as watched once either is) and files playing
    in Jellyfin/Plex are skipped (while one of them doesn't answer: every item that has a file; missing ones are
    still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders or `PROTECTED_DIRS` are never
    searched for, because the app deletes the old file when it imports a better one.

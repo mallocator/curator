@@ -19,7 +19,8 @@ type fakeSonarr struct {
 	files     map[int]SonarrEpisodeFile // episode file id -> file
 	deleted   []int
 	unmonitor []int
-	calls     []string // the changes asked for, in order, also those answered with an error
+	monitored map[int]bool // by episode id, once it was changed
+	calls     []string     // the changes asked for, in order, also those answered with an error
 	fail      bool
 	series    []map[string]any
 	episodes  map[int][]SonarrEpisode
@@ -39,7 +40,7 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		}
 		return p
 	}
-	f := &fakeSonarr{files: map[int]SonarrEpisodeFile{
+	f := &fakeSonarr{monitored: map[int]bool{}, files: map[int]SonarrEpisodeFile{
 		11: {ID: 11, Path: write("tv/The Simpsons/Season 38/The Simpsons - S38E02.mkv", "simpsons"), Size: 8},
 		21: {ID: 21, Path: write("tv/Futurama/Season 11/Futurama - S11E10.mkv", "futurama!"), Size: 9},
 		31: {ID: 31, Path: write("tv/Family Guy/Season 24/Family Guy - S24E01.mkv", "fg"), Size: 2},
@@ -102,7 +103,19 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 			if !body.Monitored {
 				f.unmonitor = append(f.unmonitor, body.EpisodeIDs...)
 			}
+			for _, id := range body.EpisodeIDs {
+				f.monitored[id] = body.Monitored
+			}
 			w.WriteHeader(http.StatusAccepted)
+		case strings.HasPrefix(r.URL.Path, "/api/v3/episode/"):
+			var id int
+			fmt.Sscan(strings.TrimPrefix(r.URL.Path, "/api/v3/episode/"), &id)
+			monitored, ok := f.monitored[id]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			enc.Encode(SonarrEpisode{ID: id, Monitored: monitored})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/episodefile/"):
 			var id int
 			fmt.Sscan(strings.TrimPrefix(r.URL.Path, "/api/v3/episodefile/"), &id)

@@ -48,6 +48,7 @@ type SonarrEpisode struct {
 	ID            int  `json:"id"`
 	SeasonNumber  int  `json:"seasonNumber"`
 	EpisodeNumber int  `json:"episodeNumber"`
+	Monitored     bool `json:"monitored"`
 	HasFile       bool `json:"hasFile"`
 	EpisodeFileID int  `json:"episodeFileId"`
 }

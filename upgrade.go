@@ -27,9 +27,9 @@ import (
 //   - fallback: with no file and nothing approved after UPGRADE_FALLBACK, the best release rejected only for the size
 //     floor is grabbed, else the best one a resolution step below the profile's lowest (720p for a 1080p profile,
 //     1080p for a 4K-only one). Upgrades continue after that until the window ends;
-//   - watched items (grace queue, Jellyfin played marks; one watched episode of a file counts for all of them) and
-//     files being played are skipped (all files while Jellyfin or Plex doesn't say what it plays); at most
-//     UPGRADE_MAX_SEARCHES searches per run;
+//   - watched items (grace queue, Jellyfin played marks, episodes just unmonitored (unmonitored.go); one watched
+//     episode of a file counts for all of them) and files being played are skipped (all files while Jellyfin or Plex
+//     doesn't say what it plays); at most UPGRADE_MAX_SEARCHES searches per run;
 //   - files in the archive are skipped (inArchive): the app deletes the old file when it imports a better one;
 //   - a search or grab the app doesn't answer is tried again sooner than the usual interval (upgradeRecord.wait);
 //   - groups whose imports measured starved (imports.go) come after those of other groups (starvedLast).
@@ -426,6 +426,7 @@ type sonarrCalendarEpisode struct {
 // sonarrUpgradeItems: monitored episodes aired within the window that are missing or below cutoff, older missing
 // ones, and with UPGRADE_LATE_INTERVAL older ones below cutoff.
 func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
+	unmonitored := a.unmonitored.all() // before the lists: Sonarr may monitor these again by mistake
 	profiles, err := a.Sonarr.qualityProfiles()
 	if err != nil {
 		return nil, err
@@ -497,7 +498,8 @@ func (a *App) sonarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 		} else if e.HasFile {
 			continue
 		}
-		it.Watched = isWatched(e) || watchedFiles[e.EpisodeFileID]
+		_, justUnmonitored := unmonitored[e.ID]
+		it.Watched = isWatched(e) || watchedFiles[e.EpisodeFileID] || justUnmonitored
 		items = append(items, it)
 	}
 	return items, nil
