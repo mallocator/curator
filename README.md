@@ -211,6 +211,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    in Jellyfin/Plex are skipped (while one of them doesn't answer: every item that has a file; missing ones are
    still searched); at most `UPGRADE_MAX_SEARCHES` per run. Files in the archive folders or `PROTECTED_DIRS` are never
    searched for, because the app deletes the old file when it imports a better one.
+   Any Jellyfin user's played mark counts. A movie is matched like a ♥ (step 7): by TMDB id, else by file name, else by
+   title and year; when a mark fits several movies, none of them that has a file is searched. An episode is matched by
+   show and number; a loose file without a series (also one Jellyfin lists as a movie or video) counts when its title is
+   a release name (`Show S17E01 …`). Extras don't count.
    When Sonarr or Radarr can't be read (for episodes also Jellyfin), its items wait for the next run and keep their
    schedule; the other app's are searched as usual. When one doesn't answer the search or a grab
    for an item, no other release is tried and that item is tried again after 30 minutes, then after twice as long each time it fails again, never later than its usual

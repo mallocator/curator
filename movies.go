@@ -338,7 +338,7 @@ func (a *App) archivePicks() ([]archivePick, error) {
 			tagID = id
 		}
 	}
-	var favorites favoriteMovies
+	var favorites markedMovies
 	if a.Jellyfin != nil && len(a.Config.JellyfinArchiveUsers) > 0 {
 		if favorites, err = a.Jellyfin.FavoriteMovies(a.Config.JellyfinArchiveUsers); err != nil {
 			log.Printf("Archive: jellyfin favourites: %v", err)

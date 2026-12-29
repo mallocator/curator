@@ -586,7 +586,7 @@ func TestUpgradeSearchAfterWindow(t *testing.T) {
 			out = []map[string]any{{"NowPlayingItem": map[string]any{"Path": "/tv/S01E05.mkv"}}}
 		case r.URL.Path == "/Users":
 			out = []map[string]any{{"Id": "u1"}}
-		case r.URL.Query().Get("IncludeItemTypes") == "Episode":
+		case strings.Contains(r.URL.Query().Get("IncludeItemTypes"), "Episode"):
 			out = map[string]any{"Items": []map[string]any{{"SeriesName": "Severance", "ParentIndexNumber": 1, "IndexNumber": 4}}}
 		case playedMoviesFail:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -939,5 +939,87 @@ func TestUpgradeSearchSkipsQueuedMovies(t *testing.T) {
 		if got := strings.Join(searched, ","); got != "2,3" {
 			t.Errorf("queued %s: searched movies %s, want 2,3 (1 is waiting to be deleted)", c.name, got)
 		}
+	}
+}
+
+// A movie played in Jellyfin without a TMDB id is matched like a favourite: file name, else title and year (CUR-179).
+func TestUpgradePlayedMovieWithoutTmdbID(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	movie := func(id int, title string, year int, hasFile bool) map[string]any {
+		m := map[string]any{"id": id, "tmdbId": 70 + id, "title": title, "year": year, "monitored": true, "isAvailable": true,
+			"hasFile": hasFile, "added": now.Add(-60 * 24 * time.Hour).Format(time.RFC3339), "qualityProfileId": 4}
+		if hasFile {
+			m["movieFile"] = map[string]any{"path": fmt.Sprintf("/movies/%d.mkv", id)}
+		}
+		return m
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out any
+		switch r.URL.Path {
+		case "/api/v3/qualityprofile":
+			out = []map[string]any{{"id": 4, "cutoffFormatScore": 200}}
+		case "/api/v3/movie":
+			out = []map[string]any{movie(1, "Heat", 1995, true), movie(2, "Heat", 1986, true), movie(3, "Ronin", 1998, true),
+				movie(4, "Heat", 2013, false)}
+		case "/api/v3/moviefile":
+			out = []map[string]any{{"path": "/movies/" + r.URL.Query().Get("movieId") + ".mkv", "customFormatScore": 100}}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name   string
+		played map[string]any
+		want   string // ids still searched
+	}{
+		{"TMDB id", map[string]any{"Name": "Heat", "ProviderIds": map[string]string{"Tmdb": "71"}}, "2,3,4"},
+		{"title and year", map[string]any{"Name": "Heat", "ProductionYear": 1995}, "2,3,4"},
+		{"file name", map[string]any{"Name": "ronin.x264", "Path": "/data/movies/3.mkv"}, "1,2,4"},
+		{"title of several: only the missing one is searched", map[string]any{"Name": "Heat"}, "3,4"},
+		{"another year", map[string]any{"Name": "Ronin", "ProductionYear": 2024}, "1,2,3,4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t)
+			a.Config.UpgradeWindow, a.Config.UpgradeLateInterval = 14*24*time.Hour, 7*24*time.Hour
+			a.Radarr, a.Jellyfin = NewArr(srv.URL, "k"), jellyfinPlayed(t, tc.played)
+			items, err := a.radarrUpgradeItems(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var open []string
+			for _, it := range items {
+				if !it.Watched {
+					open = append(open, strings.TrimPrefix(it.Key, "radarr:"))
+				}
+			}
+			if got := strings.Join(open, ","); got != tc.want {
+				t.Errorf("searches %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Jellyfin lists a loose episode file as an Episode without a series, a Movie or a Video (CUR-179).
+func TestUpgradeSkipsPlayedLooseEpisode(t *testing.T) {
+	now := time.Date(2026, 10, 17, 20, 0, 0, 0, time.UTC)
+	calendar := []map[string]any{lateEpisode(1, now, 60*24*time.Hour), lateEpisode(2, now, 61*24*time.Hour), lateEpisode(3, now, 62*24*time.Hour)}
+	for _, tc := range []struct{ itemType, title, extra, want string }{
+		{"Episode", "Severance.S01E02.1080p", "", "1,3"},
+		{"Movie", "Severance.S01E02.1080p", "", "1,3"},
+		{"Video", "Severance.S01E02.1080p", "", "1,3"},
+		{"Video", "Severance.S01E02-E03.1080p", "", "1"},
+		{"Video", "Severance.S01E02", "DeletedScene", "1,2,3"},
+		{"Video", "Severance.S01E02-deleted", "", "1,2,3"},
+		{"Episode", "Half Loop", "", "1,2,3"},
+	} {
+		t.Run(tc.itemType+" "+tc.title+" "+tc.extra, func(t *testing.T) {
+			a, searched := upgradeApp(t, now, calendar, nil)
+			a.Config.UpgradeLateInterval = 7 * 24 * time.Hour
+			a.Jellyfin = jellyfinPlayed(t, map[string]any{"Type": tc.itemType, "Name": tc.title, "ExtraType": tc.extra})
+			a.UpgradeSearch()
+			if got := strings.Join(*searched, ","); got != tc.want {
+				t.Errorf("searched %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -532,24 +532,25 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 	if err := a.Radarr.do("GET", "/api/v3/movie", nil, &movies); err != nil {
 		return nil, err
 	}
-	watched := map[int]bool{}
+	var played markedMovies
 	playedKnown := true
 	if a.Jellyfin != nil {
-		if watched, err = a.Jellyfin.PlayedMovies(); err != nil {
+		if played, err = a.Jellyfin.PlayedMovies(); err != nil {
 			log.Printf("Upgrades (Radarr): %v", err) // without it, watched movies in the window may be upgraded too
-			watched, playedKnown = map[int]bool{}, false
+			playedKnown = false
 		}
 	}
 	known := make([]radarrMovie, len(movies))
 	for i, m := range movies {
 		known[i] = m.radarrMovie
 	}
+	watched, unclear := played.inRadarr(known)
 	for _, p := range a.Queue.Items() { // watched and waiting to be deleted: matched as the cleanup does
 		if p.Kind != "movie" {
 			continue
 		}
 		if m := findRadarrMovie(known, p); m != nil {
-			watched[m.TmdbID] = true
+			watched[m.ID] = true
 		}
 	}
 	var items []upgradeItem
@@ -567,14 +568,15 @@ func (a *App) radarrUpgradeItems(now time.Time) ([]upgradeItem, error) {
 			continue
 		}
 		it := upgradeItem{Key: fmt.Sprintf("radarr:%d", m.ID), App: "Radarr", Query: fmt.Sprintf("movieId=%d", m.ID),
-			Name: fmt.Sprintf("%s (%d)", m.Title, m.Year), Since: since, Watched: watched[m.TmdbID],
+			Name: fmt.Sprintf("%s (%d)", m.Title, m.Year), Since: since, Watched: watched[m.ID],
 			Fallback: profiles[m.QualityProfileID].Fallback}
 		if m.HasFile {
 			it.Late = now.Sub(since) > a.Config.UpgradeWindow
 			if it.Late && a.Config.UpgradeLateInterval <= 0 {
 				continue
 			}
-			it.Watched = it.Watched || it.Late && !playedKnown // may be watched: wait for the next run
+			_, maybe := unclear[m.ID]
+			it.Watched = it.Watched || maybe || it.Late && !playedKnown // may be watched: wait for the next run
 			var files []radarrMovieFile
 			if err := a.Radarr.do("GET", fmt.Sprintf("/api/v3/moviefile?movieId=%d", m.ID), nil, &files); err != nil {
 				log.Printf("Upgrades (Radarr): %v", err)
@@ -634,7 +636,8 @@ func (w watchedEpisodes) has(title string, year, season, episode int) bool {
 	return false
 }
 
-// addPlayedEpisodes adds the episodes any Jellyfin user has played.
+// addPlayedEpisodes adds the episodes any Jellyfin user has played. A loose file is an Episode without a series, a Movie
+// or a Video: it counts when its title names the episode. Extras don't count (jellyfinItem).
 func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 	users, err := j.users()
 	if err != nil {
@@ -643,17 +646,31 @@ func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 	for _, u := range users {
 		var items struct {
 			Items []struct {
+				Type        string `json:"Type"`
+				ExtraType   string `json:"ExtraType"`
+				Name        string `json:"Name"`
 				SeriesName  string `json:"SeriesName"`
 				ParentIndex int    `json:"ParentIndexNumber"`
 				Index       int    `json:"IndexNumber"`
 				IndexEnd    int    `json:"IndexNumberEnd"` // last episode of a double episode, else 0
 			} `json:"Items"`
 		}
-		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Episode"}, "IsPlayed": {"true"}}
+		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Episode,Movie,Video"}, "IsPlayed": {"true"}}
 		if err := j.get("/Users/"+u.ID+"/Items?"+q.Encode(), &items); err != nil {
 			return err
 		}
 		for _, it := range items.Items {
+			if it.ExtraType != "" {
+				continue
+			}
+			if it.SeriesName == "" {
+				e := jellyfinItem(it.Type, it.Name)
+				if e.Type != "episode" {
+					continue
+				}
+				it.SeriesName, it.ParentIndex, it.Index = e.Series, e.Season, e.Episode
+				_, _, _, it.IndexEnd, _ = parseRelease(it.Name)
+			}
 			for e := it.Index; e <= max(it.Index, it.IndexEnd); e++ {
 				watched.add(it.SeriesName, it.ParentIndex, e)
 			}
@@ -662,30 +679,19 @@ func (j *Jellyfin) addPlayedEpisodes(watched watchedEpisodes) error {
 	return nil
 }
 
-// PlayedMovies returns the TMDB IDs of movies any Jellyfin user has played.
-func (j *Jellyfin) PlayedMovies() (map[int]bool, error) {
+// PlayedMovies returns the movies any Jellyfin user has played.
+func (j *Jellyfin) PlayedMovies() (markedMovies, error) {
 	users, err := j.users()
 	if err != nil {
-		return nil, err
+		return markedMovies{}, err
 	}
-	ids := map[int]bool{}
+	played := markedMovies{tmdb: map[int]bool{}}
 	for _, u := range users {
-		var items struct {
-			Items []struct {
-				ProviderIds map[string]string `json:"ProviderIds"`
-			} `json:"Items"`
-		}
-		q := url.Values{"Recursive": {"true"}, "IncludeItemTypes": {"Movie"}, "IsPlayed": {"true"}, "Fields": {"ProviderIds"}}
-		if err := j.get("/Users/"+u.ID+"/Items?"+q.Encode(), &items); err != nil {
-			return nil, err
-		}
-		for _, it := range items.Items {
-			if id := tmdbID(it.ProviderIds); id > 0 {
-				ids[id] = true
-			}
+		if err := j.addMarkedMovies(&played, u.ID, "IsPlayed", "true"); err != nil {
+			return markedMovies{}, err
 		}
 	}
-	return ids, nil
+	return played, nil
 }
 
 // playingFiles returns the base names (lower case) of the files Jellyfin and Plex are playing right now. With an error
