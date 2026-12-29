@@ -25,7 +25,10 @@ type fakeSonarr struct {
 	fail      bool
 	series    []map[string]any
 	episodes  map[int][]SonarrEpisode
+	queue     []queueItem // the downloads
 
+	queueStatus     int           // answer to the queue call; 0 works
+	onQueue         func()        // runs after each answered queue call
 	unmonitorStatus int           // answer to the unmonitor call; 0 works
 	unmonitorDelay  time.Duration // before the unmonitor call is answered
 	deleteStatus    int           // answer to deleting a file; 0 works
@@ -85,6 +88,15 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 			enc.Encode(f.series)
 		case r.URL.Path == "/api/v3/tag":
 			enc.Encode([]SonarrTag{{ID: 7, Label: "delete-after-watch"}, {ID: 8, Label: "archive"}})
+		case r.URL.Path == "/api/v3/queue":
+			if f.queueStatus != 0 {
+				http.Error(w, "boom", f.queueStatus)
+				return
+			}
+			enc.Encode(map[string]any{"records": f.queue})
+			if f.onQueue != nil {
+				f.onQueue()
+			}
 		case r.URL.Path == "/api/v3/episode":
 			var id int
 			fmt.Sscan(r.URL.Query().Get("seriesId"), &id)

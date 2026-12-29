@@ -34,8 +34,8 @@ func (a *App) ProcessDue() {
 			a.dryRunLogged[it.Key()] = true
 			continue
 		}
-		if errors.Is(err, errOwnerWait) || errors.Is(err, errPlaying) {
-			continue // the owner watched it recently, or it's playing: due later, not a failure
+		if errors.Is(err, errOwnerWait) || errors.Is(err, errPlaying) || errors.Is(err, errDownloading) {
+			continue // the owner watched it recently, it's playing or a better copy is coming: due later, not a failure
 		}
 		if errors.Is(err, errNotOwner) {
 			if !a.Queue.RemoveUnlessWatched(it) {
@@ -186,9 +186,15 @@ func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *S
 // applySonarrFile archives (copy with its subtitles, then delete) or deletes an episode file Sonarr tracks. All episodes in the file
 // (episodeIDs) are unmonitored before the delete: a monitored episode without a file is downloaded again. If a step
 // fails, the later ones wait for the next check, which starts over; an archive copy that is already there counts as done.
-// A file that is playing, or may be, waits the same way.
+// A file that is playing, or may be, or that a running download will replace waits the same way.
 func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpisodeFile, action string, archiveDst func(string) (string, error)) (bool, error) {
-	if err := a.waitWhilePlaying(it, file.Path); err != nil {
+	wait := func() error {
+		if err := a.waitWhilePlaying(it, file.Path); err != nil {
+			return err
+		}
+		return a.waitWhileDownloading(it, episodeIDs)
+	}
+	if err := wait(); err != nil {
 		return false, err
 	}
 	counted := "episode_deleted"
@@ -220,7 +226,7 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 		return true, nil
 	}
 	if action == "archive" { // the copy can take minutes: ask again before the file goes
-		if err := a.waitWhilePlaying(it, file.Path); err != nil {
+		if err := wait(); err != nil {
 			return false, err
 		}
 	}

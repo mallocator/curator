@@ -69,6 +69,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    - **An episode that is playing** when it comes due waits until playback ends, like a movie (below), also while Plex
      or Jellyfin, if configured, doesn't answer that check. One that starts playing during the copy to the archive is
      deleted from the downloads later.
+   - **An episode Sonarr is downloading again** when it comes due, such as a better copy, waits until that is imported:
+     unmonitoring doesn't stop a running download, so the watched episode would come back. The new file is then deleted
+     or archived. For a file with two episodes a download of either counts. When the download leaves Sonarr's queue
+     without an import, or makes no progress for 3 days (log `no longer waiting for it`), the file that is there is
+     handled. This applies to files Sonarr tracks, not to those found by name.
    - **An episode to be archived by its Sonarr tag** also waits while Plex, if configured, can't list its library:
      without the show's folder there it could end up in a second one. It is neither copied nor deleted, and the log
      says `can't tell the show's folder in Plex`.

@@ -13,17 +13,18 @@ import (
 
 // PendingItem is a watched episode or movie waiting for its grace period to pass.
 type PendingItem struct {
-	Kind      string    `json:"kind,omitempty"` // "movie"; empty for episodes (the only kind before v2.18)
-	Series    string    `json:"series,omitempty"`
-	Season    int       `json:"season,omitempty"`
-	Episode   int       `json:"episode,omitempty"`
-	Title     string    `json:"title,omitempty"`   // episode or movie title
-	Year      int       `json:"year,omitempty"`    // movies
-	TmdbID    int       `json:"tmdb_id,omitempty"` // movies, when the server reported it
-	Source    string    `json:"source"`
-	WatchedAt time.Time `json:"watched_at"`
-	Attempts  int       `json:"attempts,omitempty"`
-	Watchers  []Watcher `json:"watchers,omitempty"` // who watched it, first viewing per account (owners.go); empty before v2.17
+	Kind      string       `json:"kind,omitempty"` // "movie"; empty for episodes (the only kind before v2.18)
+	Series    string       `json:"series,omitempty"`
+	Season    int          `json:"season,omitempty"`
+	Episode   int          `json:"episode,omitempty"`
+	Title     string       `json:"title,omitempty"`   // episode or movie title
+	Year      int          `json:"year,omitempty"`    // movies
+	TmdbID    int          `json:"tmdb_id,omitempty"` // movies, when the server reported it
+	Source    string       `json:"source"`
+	WatchedAt time.Time    `json:"watched_at"`
+	Attempts  int          `json:"attempts,omitempty"`
+	Watchers  []Watcher    `json:"watchers,omitempty"` // who watched it, first viewing per account (owners.go); empty before v2.17
+	Download  downloadWait `json:"download,omitzero"`  // the download it waits for (download_wait.go)
 }
 
 // Watcher is one account's first viewing of a queued episode.
