@@ -60,6 +60,7 @@ type fakeUpgradeEnv struct {
 	queue       []map[string]any // radarr's downloads
 	grabbed     []string
 	refuse      map[string]int // release guid -> status a grab of it is answered with
+	lost        bool           // grabs work, but are answered with a 504
 	tried       []string       // releases curator tried to grab, also the refused ones
 	deleted     []string
 	tagsCreated []string
@@ -151,6 +152,9 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 				return
 			}
 			env.grabbed = append(env.grabbed, guid)
+			if env.lost {
+				w.WriteHeader(http.StatusGatewayTimeout)
+			}
 		case p == "/Users":
 			write([]map[string]any{{"Id": "kid", "Name": "kid", "Policy": map[string]any{"IsAdministrator": false}},
 				{"Id": "admin", "Name": "mallox", "Policy": map[string]any{"IsAdministrator": true}}})
@@ -1378,5 +1382,178 @@ func TestSeerrUpgradeClosedThenDownloadArrives(t *testing.T) {
 				t.Errorf("movies %v deleted %v, want it left to the archive step", env.movies, env.deleted)
 			}
 		})
+	}
+}
+
+// afterLostGrab runs the upgrade up to a grab of FaceOff.2160p that worked but was answered with a 504, and restarts curator.
+// Radarr then approves only another release. Face/Off is archived in 1080p, or in Radarr (with these tags) when inRadarr.
+func afterLostGrab(t *testing.T, inRadarr bool, tags ...int) (*fakeUpgradeEnv, *App, *time.Time) {
+	t.Helper()
+	env, a, now := archivedMovie(t)
+	env.versions = []map[string]any{{"Size": 8 << 30, "MediaStreams": []map[string]any{{"Type": "Video", "Height": 800, "Width": 1920}}}}
+	if inRadarr {
+		env.movies[1404], env.tagsCreated = radarrFile(1080, 8, now.Add(-90*24*time.Hour), tags...), []string{"archive"}
+	}
+	env.releases, env.lost = []arrRelease{upRel("FaceOff.2160p", 2160, 25, true)}, true
+	a.SeerrUpgrades()
+	if len(env.grabbed) != 1 || len(env.comments) != 0 {
+		t.Fatalf("grabbed %v comments %q", env.grabbed, env.comments)
+	}
+	env.releases, env.lost = []arrRelease{upRel("FaceOff.other", 2160, 30, true)}, false
+	a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+	*now = now.Add(15 * time.Minute)
+	return env, a, now
+}
+
+func TestSeerrUpgradeLostGrabInQueue(t *testing.T) {
+	env, a, now := afterLostGrab(t, false)
+	env.queue = []map[string]any{{"id": 1, "movieId": 99, "sizeleft": 5000}}
+	env.fail = map[string]int{"GET /api/v3/queue": http.StatusServiceUnavailable}
+	a.SeerrUpgrades()
+	if len(env.tried) != 1 || len(env.comments) != 0 {
+		t.Fatalf("queue unknown: tried %v comments %q, want it to wait", env.tried, env.comments)
+	}
+	env.fail = nil
+	for range 3 {
+		a.SeerrUpgrades()
+		*now = now.Add(24 * time.Hour)
+	}
+	if len(env.tried) != 1 || len(env.comments) != 1 || !strings.HasPrefix(env.comments[0], "Downloading a better version of Face/Off (1997): FaceOff.2160p (2160p, 25.0 GB; current: 1080p, 8.0 GB)") {
+		t.Fatalf("downloading: tried %v comments %q", env.tried, env.comments)
+	}
+	*now = now.Add(24 * time.Hour) // no progress for more than 3 days
+	a.SeerrUpgrades()
+	a.SeerrUpgrades()
+	if len(env.tried) != 2 || len(env.comments) != 3 || !strings.Contains(env.comments[1], "FaceOff.2160p didn't finish") {
+		t.Errorf("stalled: tried %v comments %q, want another release", env.tried, env.comments)
+	}
+}
+
+func TestSeerrUpgradeLostGrabLeftRadarr(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		inRadarr bool
+		tags     []int
+		comment  string
+	}{
+		{"archived", false, nil, "Done: the new version of Face/Off (1997) (FaceOff.2160p) is in the archive"},
+		// the archive step may have taken the old file: don't call that one the new version
+		{"had a file, marked", true, []int{2, 3}, "Face/Off (1997) is no longer in Radarr"},
+		{"had a file", true, []int{2}, "Face/Off (1997) is no longer in Radarr"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, a, _ := afterLostGrab(t, tc.inRadarr, tc.tags...)
+			clear(env.movies)
+			env.exclusions = []map[string]any{{"id": 17, "tmdbId": 754}}
+			env.fail = map[string]int{"POST /api/v1/issue/5/resolved": http.StatusServiceUnavailable}
+			a.SeerrUpgrades()
+			env.fail = nil
+			a.SeerrUpgrades()
+			a.SeerrUpgrades()
+			if len(env.resolved) != 1 || len(env.tried) != 1 || len(env.movies) != 0 || len(env.exclusions) != 1 {
+				t.Errorf("resolved %v tried %v movies %v exclusions %v", env.resolved, env.tried, env.movies, env.exclusions)
+			}
+			if len(env.comments) != 1 || !strings.HasPrefix(env.comments[0], tc.comment) {
+				t.Errorf("comments %q, want %q", env.comments, tc.comment)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeLostGrabImported(t *testing.T) {
+	env, a, now := afterLostGrab(t, true, 2)
+	env.movies[1404] = radarrFile(2160, 24, now.Add(-time.Minute), 2)
+	a.SeerrUpgrades()
+	if len(env.resolved) != 1 || len(env.tried) != 1 || len(env.comments) != 2 || !strings.Contains(env.comments[1], "replaced the old one") {
+		t.Errorf("resolved %v tried %v comments %q", env.resolved, env.tried, env.comments)
+	}
+}
+
+// Without a sign of the download curator searches again, and still recognises the download when it shows up later.
+func TestSeerrUpgradeLostGrabNoSign(t *testing.T) {
+	env, a, now := afterLostGrab(t, false)
+	other := env.releases
+	env.releases = nil
+	a.SeerrUpgrades()
+	if len(env.comments) != 1 || !strings.Contains(env.comments[0], "nothing better is available") {
+		t.Fatalf("comments %q, want a new search", env.comments)
+	}
+	env.releases = other
+	env.queue = []map[string]any{{"id": 1, "movieId": 99, "sizeleft": 5000}}
+	*now = now.Add(25 * time.Hour)
+	a.SeerrUpgrades()
+	if len(env.tried) != 1 || len(env.comments) != 2 || !strings.HasPrefix(env.comments[1], "Downloading") {
+		t.Errorf("late in the queue: tried %v comments %q", env.tried, env.comments)
+	}
+
+	env, a, _ = afterLostGrab(t, false)
+	a.SeerrUpgrades()
+	if got := strings.Join(env.grabbed, ","); got != "FaceOff.2160p,FaceOff.other" {
+		t.Errorf("grabbed %s, want the other release too", got)
+	}
+}
+
+// An earlier download that stands still in the queue isn't taken for the lost grab.
+func TestSeerrUpgradeLostGrabBesideStalledDownload(t *testing.T) {
+	env, a, now := slowDownload(t)
+	env.releases, env.lost = []arrRelease{upRel("FaceOff.other", 2160, 30, true)}, true
+	a.SeerrUpgrades()
+	env.lost = false
+	*now = now.Add(15 * time.Minute)
+	comments := len(env.comments)
+	env.releases = nil
+	a.SeerrUpgrades()
+	if rec := a.seerrUpgradeLog().items[5]; rec.Stage != "searching" || strings.Contains(strings.Join(env.comments[comments:], " "), "Downloading") {
+		t.Fatalf("only the old download: record %+v comments %q", rec, env.comments)
+	}
+	env.queue = append(env.queue, map[string]any{"id": 2, "movieId": 99, "sizeleft": 9000})
+	a.SeerrUpgrades()
+	if rec := a.seerrUpgradeLog().items[5]; rec.Stage != "grabbed" || rec.Release != "FaceOff.other" {
+		t.Errorf("both downloads: record %+v", rec)
+	}
+}
+
+// Closed by hand before the next run: as after any other grab, the movie stays while the download may still arrive, and
+// a reopened issue goes on with it.
+func TestSeerrUpgradeLostGrabClosedByHand(t *testing.T) {
+	for _, reopened := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reopened %v", reopened), func(t *testing.T) {
+			env, a, now := afterLostGrab(t, false)
+			issues := env.issues
+			env.issues = nil
+			a.SeerrUpgrades() // the queue is empty for a moment
+			if env.movies[99] == nil {
+				t.Fatal("removed before the 3 days were over")
+			}
+			if reopened {
+				env.issues, env.queue = issues, []map[string]any{{"id": 1, "movieId": 99, "sizeleft": 5000}}
+				a.SeerrUpgrades()
+				if rec := a.seerrUpgradeLog().items[5]; rec.Stage != "grabbed" || len(env.tried) != 1 {
+					t.Errorf("record %+v tried %v, want it to go on", rec, env.tried)
+				}
+				return
+			}
+			*now = now.Add(4 * 24 * time.Hour)
+			a.SeerrUpgrades()
+			if len(env.movies) != 0 || len(env.exclusions) != 1 || len(env.tried) != 1 {
+				t.Errorf("movies %v exclusions %v tried %v, want it removed", env.movies, env.exclusions, env.tried)
+			}
+		})
+	}
+}
+
+func TestSeerrUpgradeLostGrabDryRun(t *testing.T) {
+	env, a, _ := afterLostGrab(t, false)
+	env.queue = []map[string]any{{"id": 1, "movieId": 99, "sizeleft": 5000}}
+	env.writes, a.Config.DryRun = nil, true
+	a.SeerrUpgrades()
+	if len(env.writes) != 0 || len(env.comments) != 0 {
+		t.Fatalf("dry run sent %v, commented %q", env.writes, env.comments)
+	}
+	a.seerrUpgradesOnce, a.seerrUpgrades = sync.Once{}, nil
+	a.Config.DryRun = false
+	a.SeerrUpgrades()
+	if len(env.tried) != 1 || len(env.comments) != 1 {
+		t.Errorf("after the dry run: tried %v comments %q", env.tried, env.comments)
 	}
 }

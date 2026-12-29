@@ -24,6 +24,7 @@ import (
 //     a higher resolution, or the same resolution at SeerrUpgradeMinSizeRatio x the size. When Radarr refuses the grab,
 //     the next such release is tried (grabFirst). Existing versions come from Jellyfin (archive copies) and from
 //     Radarr's own file;
+//   - when Radarr doesn't answer the grab, the download may run anyway: the next runs look for it before they search;
 //   - the archive step (movies.go) copies the download next to the old version (another resolution label) and Jellyfin
 //     merges the versions: nothing in the archive is replaced or deleted (only the owner does that). A movie that was in
 //     Radarr already and isn't marked for the archive stays there instead, and the download replaces its file;
@@ -223,6 +224,7 @@ type seerrUpgradeRecord struct {
 	Finished   time.Time `json:"finished,omitzero"`
 	Paused     time.Time `json:"paused,omitzero"` // since when a dry run has kept curator from working on it
 
+	Lost     *lostGrab        `json:"lost,omitempty"`     // the last grab, when Radarr didn't answer it and nothing shows yet that it worked
 	Kept     *keptMovie       `json:"kept,omitempty"`     // set at the grab for a movie that isn't marked for the archive
 	Reported *reportedEpisode `json:"reported,omitempty"` // episodes only (seerr_episodes.go)
 	Avoid    []string         `json:"avoid,omitempty"`    // reopened episodes: Reported.Avoid from before
@@ -233,6 +235,22 @@ type keptMovie struct {
 	Best       mediaVersion `json:"best"`       // the best version at the grab
 	Resolution int          `json:"resolution"` // the grabbed release's
 	Replaces   bool         `json:"replaces"`   // Radarr had a file
+}
+
+// lostGrab is a grab Radarr didn't answer: what the record takes over once the download shows up.
+type lostGrab struct {
+	At      time.Time  `json:"at"` // before the request
+	Release string     `json:"release"`
+	Kept    *keptMovie `json:"kept,omitempty"`
+	HadFile bool       `json:"had_file,omitempty"` // Radarr had a file, which can leave with the movie too
+	Comment string     `json:"comment"`            // for the issue, once the download is seen
+}
+
+// adoptLost makes the lost grab, if any, the record's last grab.
+func (rec *seerrUpgradeRecord) adoptLost() {
+	if g := rec.Lost; g != nil {
+		rec.GrabbedAt, rec.Release, rec.Kept, rec.Lost = g.At, g.Release, g.Kept, nil
+	}
 }
 
 type seerrUpgradeLog struct {
@@ -324,7 +342,7 @@ func (a *App) SeerrUpgrades() {
 		}
 		switch rec.Stage {
 		case "searching":
-			if rec.Release == "" || a.seerrUpgradeCheck(is, rec) {
+			if (rec.Release == "" && rec.Lost == nil) || a.seerrUpgradeCheck(is, rec) {
 				a.seerrUpgradeSearch(is, rec)
 			}
 		case "grabbed":
@@ -340,6 +358,9 @@ func (a *App) SeerrUpgrades() {
 		}
 		if !open[id] && (rec.Stage == "gave_up" || rec.Stage == "declined") {
 			rec.Stage = "closed"
+		}
+		if rec.Stage != "searching" { // a removal or a reopened issue goes by the last grab
+			rec.adoptLost()
 		}
 	}
 	// after the searches, so a new issue for the same movie takes it over first
@@ -454,27 +475,47 @@ func (a *App) seerrUpgradeSearch(is seerrIssue, rec *seerrUpgradeRecord) {
 		}
 		return
 	}
+	at := a.now()
 	r, err := a.Radarr.grabFirst(better, "Seerr upgrades: "+rec.Title)
-	if err != nil {
-		if errors.Is(err, errOutage) {
-			rec.LastSearch = last // the next run tries again
-		}
+	if err != nil && !errors.Is(err, errOutage) {
 		return
 	}
-	rec.Stage, rec.GrabbedAt, rec.Release, rec.Kept = "grabbed", a.now(), r.Title, nil
-	rec.SizeLeft, rec.ProgressAt = 0, time.Time{}
+	grab := &lostGrab{At: at, Release: r.Title, HadFile: m.HasFile}
 	next := "It goes into the archive next to the current version; the issue closes when it's there."
 	if !archived {
-		rec.Kept = &keptMovie{Best: best, Resolution: r.Quality.Quality.Resolution, Replaces: m.HasFile}
+		grab.Kept = &keptMovie{Best: best, Resolution: r.Quality.Quality.Resolution, Replaces: m.HasFile}
 		next = "The issue closes when it's in the library."
 		if m.HasFile {
 			next = "It replaces the current file; the issue closes when it's in."
 		}
 	}
+	grab.Comment = fmt.Sprintf("Downloading a better version of %s: %s (%dp, %.1f GB; current: %s). %s",
+		rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30), describeHave(best, haveAny), next)
+	rec.Lost = grab
+	if err != nil {
+		rec.LastSearch = last // the next run looks for the download, then tries again
+		return
+	}
+	rec.SizeLeft, rec.ProgressAt = 0, time.Time{}
 	log.Printf("Seerr upgrades: grabbed %s for %s (better than %s)", r.Title, rec.Title, describeHave(best, haveAny))
-	a.seerrComment(is.ID, fmt.Sprintf("Downloading a better version of %s: %s (%dp, %.1f GB; current: %s). %s",
-		rec.Title, r.Title, r.Quality.Quality.Resolution, float64(r.Size)/(1<<30), describeHave(best, haveAny), next))
+	a.seerrGrabbed(is, rec)
+}
+
+// seerrGrabbed records the grab in rec.Lost as one that worked, and says so on the issue.
+func (a *App) seerrGrabbed(is seerrIssue, rec *seerrUpgradeRecord) {
+	comment := rec.Lost.Comment
+	rec.adoptLost()
+	rec.Stage = "grabbed"
+	a.seerrComment(is.ID, comment)
 	metrics.Inc("curator_actions_total", "action", "seerr_upgrade_grabbed")
+}
+
+// lostGrabWorked reports whether the lost grab's download is in Radarr's queue or its file is there. An earlier download
+// that stands still in the queue doesn't count.
+func (rec *seerrUpgradeRecord) lostGrabWorked(m radarrMovie, moving bool) bool {
+	found := *rec
+	found.adoptLost()
+	return found.hasUpgrade(m, false) || (moving && !rec.ProgressAt.Before(rec.Lost.At))
 }
 
 // fileInArchive reports whether the movie's file in Radarr is itself in the archive.
@@ -576,16 +617,29 @@ func (a *App) seerrUpgradeCheck(is seerrIssue, rec *seerrUpgradeRecord) (search 
 	m, moving, err := a.seerrUpgradeDownload(rec)
 	if isNotFound(err) {
 		log.Printf("Seerr upgrades: %s has left Radarr; resolving issue %d", rec.Title, is.ID)
-		if rec.Kept != nil { // it wasn't marked for the archive at the grab
+		release, unsure := rec.Release, rec.Kept != nil // it wasn't marked for the archive at the grab
+		if g := rec.Lost; g != nil {
+			release, unsure = g.Release, g.Kept != nil || g.HadFile // the archive step may have taken the old file
+		}
+		if unsure {
 			finish(fmt.Sprintf("%s is no longer in Radarr (archived, or deleted after watching), so I stopped here. Report a new Video issue to look for a better version again.", rec.Title))
 			return false
 		}
-		finish(fmt.Sprintf("Done: the new version of %s (%s) is in the archive next to the old one; Jellyfin shows both as versions of the film. Delete the old file whenever you like.", rec.Title, rec.Release))
+		finish(fmt.Sprintf("Done: the new version of %s (%s) is in the archive next to the old one; Jellyfin shows both as versions of the film. Delete the old file whenever you like.", rec.Title, release))
 		return false
 	}
 	if err != nil {
 		log.Printf("Seerr upgrades: %s: %v", rec.Title, err)
 		return false
+	}
+	if rec.Lost != nil {
+		switch {
+		case rec.lostGrabWorked(m, moving):
+			log.Printf("Seerr upgrades: %s: Radarr did grab %s", rec.Title, rec.Lost.Release)
+			a.seerrGrabbed(is, rec)
+		case rec.Release == "":
+			return true
+		}
 	}
 	overdue := !moving && a.now().Sub(rec.GrabbedAt) > seerrUpgradeWait
 	if rec.hasUpgrade(m, overdue) {

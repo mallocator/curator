@@ -244,7 +244,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    archive tag and the reporter's user tag (lifting the import exclusion of an archived film), searches, and grabs the
    first release Radarr approves that beats the best existing version (Jellyfin's archive copies and Radarr's file): a
    higher resolution, or the same at 1.5x the size. When Radarr refuses the grab, the next release that qualifies is
-   tried, at most 5 per search; if all are refused, curator searches again a day later. The archive
+   tried, at most 5 per search; if all are refused, curator searches again a day later. When Radarr doesn't answer the
+   grab, no other release is tried, because the download may have started: the next run first looks for it (in Radarr's
+   queue, as the movie's new file, or by the movie having left Radarr) and goes on as after any other grab; without a sign
+   of it, curator searches again. The archive
    step then copies it next to the old version (nothing in the archive is replaced) and Jellyfin merges them. A movie Radarr already has keeps its tags: without the archive tag
    or a ♥ of `JELLYFIN_ARCHIVE_USERS` (step 7) it stays in Radarr, and the new file replaces the old one there.
    If its file in Radarr is itself in the archive folders or `PROTECTED_DIRS`, the issue gets one comment and nothing changes. Each step
@@ -256,7 +259,7 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    restores Radarr (once Seerr has taken the comment that says so); closing the issue stops it too. A movie it added is removed from Radarr again with its import
    exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie or its download arrived. While the download may still
    arrive, the movie stays; it is removed 3 days after the grab or the last progress, whichever is later. When Jellyfin can't say which versions exist, nothing is grabbed.
-   Then, or when Radarr doesn't answer the search or the grab, the next run tries again; only a 404 from Radarr counts as
+   Then, or when Radarr doesn't answer the search or the look at its queue, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
 
     **Bad episodes**: a **Video** issue on a single episode asks for another copy. curator marks the download behind

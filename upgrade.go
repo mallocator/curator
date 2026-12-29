@@ -77,8 +77,8 @@ func (a *Arr) Grab(r arrRelease) error {
 const maxGrabs = 5
 
 // grabFirst grabs the first of rs, at most maxGrabs tries, that the app doesn't refuse, and returns it. When the app
-// doesn't answer (errOutage), it stops: the grab may have worked. The error is that of the last grab; each is logged
-// after prefix.
+// doesn't answer (errOutage), it stops and returns that release with the error: the grab may have worked. The error is
+// that of the last grab; each is logged after prefix.
 func (a *Arr) grabFirst(rs []arrRelease, prefix string) (r arrRelease, err error) {
 	for _, r = range rs[:min(len(rs), maxGrabs)] {
 		if err = a.Grab(r); err == nil {
@@ -86,7 +86,7 @@ func (a *Arr) grabFirst(rs []arrRelease, prefix string) (r arrRelease, err error
 		}
 		log.Printf("%s: grabbing %s: %v", prefix, r.Title, err)
 		if errors.Is(err, errOutage) {
-			break
+			return r, err
 		}
 	}
 	return arrRelease{}, err
