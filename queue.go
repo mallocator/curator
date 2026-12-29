@@ -40,7 +40,11 @@ func (p PendingItem) Key() string {
 		if p.TmdbID != 0 {
 			return fmt.Sprintf("movie|tmdb|%d", p.TmdbID)
 		}
-		return fmt.Sprintf("movie|%s|%d", normalizeTitle(p.Title), p.Year)
+		title := normalizeTitle(p.Title)
+		if _, year := splitYear(p.Title); year != 0 && p.Year == 0 {
+			title = fmt.Sprintf("%s (%d)", title, year) // another film may have the same name
+		}
+		return fmt.Sprintf("movie|%s|%d", title, p.Year)
 	}
 	show := normalizeTitle(p.Series)
 	if _, year := splitYear(p.Series); year != 0 {

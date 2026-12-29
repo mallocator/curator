@@ -45,7 +45,8 @@ func (a *App) movieDeleteUser(user string) bool {
 }
 
 // findRadarrMovie returns the Radarr movie a queued movie refers to: by TMDB id, else by title (sameShow) and year when
-// exactly one movie matches. nil if Radarr doesn't have it.
+// exactly one movie matches. nil if Radarr doesn't have it. Without a year from the server, the one in the title counts:
+// it is the film's year, or part of its real title.
 func findRadarrMovie(movies []radarrMovie, it PendingItem) *radarrMovie {
 	if it.TmdbID != 0 {
 		for i := range movies {
@@ -56,10 +57,14 @@ func findRadarrMovie(movies []radarrMovie, it PendingItem) *radarrMovie {
 		return nil
 	}
 	var found *radarrMovie
-	title, _ := splitYear(it.Title)
+	title, titleYear := splitYear(it.Title)
 	for i := range movies {
 		m := &movies[i]
-		if name, _ := splitYear(m.Title); !sameShow(name, title) || (it.Year != 0 && m.Year != it.Year) {
+		name, nameYear := splitYear(m.Title)
+		if !sameShow(name, title) || (it.Year != 0 && m.Year != it.Year) {
+			continue
+		}
+		if it.Year == 0 && titleYear != 0 && m.Year != titleYear && nameYear != titleYear {
 			continue
 		}
 		if found != nil {

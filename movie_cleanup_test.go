@@ -200,6 +200,48 @@ func TestMovieMatchedByTitleWithoutTmdb(t *testing.T) {
 	}
 }
 
+// TestMovieMatchedByYearInTitle: the server gives no TMDB id and the year, if any, only in the title.
+func TestMovieMatchedByYearInTitle(t *testing.T) {
+	for name, c := range map[string]struct {
+		watched string
+		year    int
+		film    string // Radarr's title and year for film 1
+		filmOf  int
+		deleted string
+	}{
+		"another film of the same name":           {"Runner (2001)", 0, "Runner", 2026, ""},
+		"the film itself":                         {"Runner (2001)", 0, "Runner", 2001, "1"},
+		"the server's year wins over the title's": {"Runner (2001)", 2026, "Runner", 2026, "1"},
+		"a real title with a year":                {"Runner (2001)", 0, "Runner (2001)", 2026, "1"},
+		"another year in the real title":          {"Runner (2001)", 0, "Runner (2010)", 2026, ""},
+		"no year at all":                          {"Runner", 0, "Runner", 2026, "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f, _ := movieApp(t)
+			f.movies[0]["title"], f.movies[0]["year"] = c.film, c.filmOf
+			watchMovie(a, "mallox", c.watched, c.year, 0, 25*time.Hour)
+			a.ProcessDue()
+			if f.deletedIDs() != c.deleted || len(a.Queue.Items()) != 0 {
+				t.Fatalf("deleted %q, want %q; queue %+v", f.deletedIDs(), c.deleted, a.Queue.Items())
+			}
+		})
+	}
+}
+
+// Two films that differ only by the year in the title are two queue entries, each with its own watchers.
+func TestQueueKeepsMoviesWithTheYearInTheTitleApart(t *testing.T) {
+	a, f, _ := movieApp(t)
+	watchMovie(a, "alice", "Runner (2026)", 0, 0, 26*time.Hour)
+	watchMovie(a, "mallox", "Runner (2001)", 0, 0, 25*time.Hour)
+	if items := a.Queue.Items(); len(items) != 2 {
+		t.Fatalf("queue %+v, want 2 entries", items)
+	}
+	a.ProcessDue()
+	if f.deletedIDs() != "" {
+		t.Fatalf("deleted %q: its owner watched the other film", f.deletedIDs())
+	}
+}
+
 func TestMovieDeletionOff(t *testing.T) {
 	a, f, _ := movieApp(t)
 	a.Config.MovieDeleteUsers = nil
