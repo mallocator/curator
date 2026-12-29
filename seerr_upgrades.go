@@ -36,7 +36,7 @@ import (
 //     daily for SEERR_UPGRADE_DAYS, then curator gives up, says so, and restores Radarr (a movie it added is removed
 //     again with its exclusion, tried on every run until Radarr confirms, unless another issue still works on it);
 //   - an issue closed by hand stops the work the same way. A movie curator added stays in Radarr while its download may
-//     still arrive, and goes after 3 days without progress.
+//     still arrive, and goes after 3 days without progress, together with that download (removeMovieDownloads).
 //   - an issue that is open again after it was closed or resolved starts over, but a movie's download that is still
 //     running goes on instead; one that stayed open doesn't start again.
 //
@@ -797,10 +797,11 @@ func (a *App) seerrUpgradeTargets(is seerrIssue) (int, string, []int, error) {
 	return profile, root, tags, nil
 }
 
-// seerrUpgradeRestore removes a movie curator added and restores its import exclusion. A movie whose download arrived
-// stays for the archive step; one that may still arrive is looked at again until seerrUpgradeWait after the grab or its
-// last progress (also when it isn't in the queue: that is empty for a moment after a grab or a restart of Radarr).
-// Until Radarr confirms, rec stays marked and the next run tries again. Another issue working on the movie takes it over.
+// seerrUpgradeRestore removes a movie curator added, with a download that is stuck, and restores its import exclusion.
+// A movie whose download arrived stays for the archive step; one that may still arrive is looked at again until
+// seerrUpgradeWait after the grab or its last progress (also when it isn't in the queue: that is empty for a moment
+// after a grab or a restart of Radarr). Until Radarr confirms, rec stays marked and the next run tries again. Another
+// issue working on the movie takes it over.
 func (a *App) seerrUpgradeRestore(issue int, rec *seerrUpgradeRecord, l *seerrUpgradeLog) {
 	for id, o := range l.items {
 		if o.RadarrID == rec.RadarrID && (o.Stage == "searching" || o.Stage == "grabbed") {
@@ -828,6 +829,10 @@ func (a *App) seerrUpgradeRestore(issue int, rec *seerrUpgradeRecord, l *seerrUp
 			return
 		}
 		if a.now().Sub(rec.GrabbedAt) <= seerrUpgradeWait || a.now().Sub(rec.ProgressAt) <= seerrUpgradeWait {
+			return
+		}
+		if err := a.removeMovieDownloads("Seerr upgrades: "+rec.Title, rec.RadarrID); err != nil {
+			log.Printf("Seerr upgrades: %s stays in Radarr: %v (trying again next run)", rec.Title, err)
 			return
 		}
 	}

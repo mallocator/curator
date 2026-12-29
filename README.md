@@ -275,7 +275,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    doesn't answer while the issue is being resolved, the next run tries again. Without a better release it retries daily for `SEERR_UPGRADE_DAYS`, then gives up and
    restores Radarr (once Seerr has taken the comment that says so); closing the issue stops it too. A movie it added is removed from Radarr again with its import
    exclusion, tried on every run until Radarr confirms, unless another issue still works on that movie or its download arrived. While the download may still
-   arrive, the movie stays; it is removed 3 days after the grab or the last progress, whichever is later. When Jellyfin can't say which versions exist, nothing is grabbed.
+   arrive, the movie stays; it is removed 3 days after the grab or the last progress, whichever is later.
+   A download still in Radarr's queue then goes with it, from qBittorrent too; if that fails, the movie stays for the next run. A download outside
+   `DELETE_ROOTS`, or one curator can't find in qBittorrent, stays and the movie still goes. When Jellyfin can't say which versions exist, nothing is grabbed.
    Then, or when Radarr doesn't answer the search or the look at its queue, the next run tries again; only a 404 from Radarr counts as
    the movie having left it.
 

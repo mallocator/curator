@@ -18,6 +18,20 @@ func movieDownload(movieID int, left float64) queueItem {
 	return queueItem{ID: movieID * 10, Title: fmt.Sprintf("Better.Copy.%d", movieID), DownloadID: fmt.Sprintf("ABC%d", movieID), MovieID: movieID, SizeLeft: left}
 }
 
+// fakeTorrents is a qBittorrent with these torrents; it answers 503 while they are nil.
+func fakeTorrents(t *testing.T, torrents *[]Torrent) *Qbittorrent {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if *torrents == nil {
+			http.Error(w, "boom", http.StatusServiceUnavailable)
+			return
+		}
+		json.NewEncoder(w).Encode(*torrents)
+	}))
+	t.Cleanup(srv.Close)
+	return newTestQbt(t, srv.URL, "", "")
+}
+
 // movieDownloadApp is movieApp with downloads for Runner (1, watched and due), Keeper (2, tagged for the archive) and
 // Masterplan (4, neither). qBittorrent has them all, in the downloads.
 func movieDownloadApp(t *testing.T) (a *App, f *fakeRadarrMovies, torrents *[]Torrent, now *time.Time) {
@@ -33,15 +47,7 @@ func movieDownloadApp(t *testing.T) (a *App, f *fakeRadarrMovies, torrents *[]To
 		f.queue = append(f.queue, movieDownload(id, 500))
 		*torrents = append(*torrents, Torrent{Hash: fmt.Sprintf("abc%d", id), SavePath: filepath.Join(dl, "torrents")})
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if *torrents == nil {
-			http.Error(w, "boom", http.StatusServiceUnavailable)
-			return
-		}
-		json.NewEncoder(w).Encode(*torrents)
-	}))
-	t.Cleanup(srv.Close)
-	a.Qbt = newTestQbt(t, srv.URL, "", "")
+	a.Qbt = fakeTorrents(t, torrents)
 	watchMovie(a, "mallox", "Runner", 2026, 1377237, 25*time.Hour)
 	return a, f, torrents, now
 }

@@ -125,6 +125,9 @@ func newFakeUpgradeEnv(t *testing.T) (*fakeUpgradeEnv, *httptest.Server) {
 			delete(env.movies, id)
 		case p == "/api/v3/queue":
 			write(map[string]any{"records": env.queue})
+		case strings.HasPrefix(p, "/api/v3/queue/") && r.Method == "DELETE":
+			id := atoi(strings.TrimPrefix(p, "/api/v3/queue/"))
+			env.queue = slices.DeleteFunc(env.queue, func(q map[string]any) bool { return q["id"] == id })
 		case p == "/api/v3/exclusions":
 			write(env.exclusions)
 		case strings.HasPrefix(p, "/api/v3/exclusions/") && r.Method == "DELETE":
@@ -1355,6 +1358,46 @@ func TestSeerrUpgradeClosedThenDownloadLost(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A movie curator added takes its stuck download with it when the issue is closed: Radarr couldn't import it any more.
+func TestSeerrUpgradeClosedWithStuckDownload(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breaks func(*fakeUpgradeEnv, *App, *[]Torrent)
+		stays  bool // the movie, for a next run that works
+		left   int  // downloads in Radarr's queue at the end; one is another movie's
+	}{
+		"removed":                    {func(*fakeUpgradeEnv, *App, *[]Torrent) {}, false, 1},
+		"outside DELETE_ROOTS":       {func(_ *fakeUpgradeEnv, _ *App, ts *[]Torrent) { (*ts)[0].SavePath = "/elsewhere" }, false, 2},
+		"dry run":                    {func(_ *fakeUpgradeEnv, a *App, _ *[]Torrent) { a.Config.DryRun = true }, true, 1},
+		"qBittorrent doesn't answer": {func(_ *fakeUpgradeEnv, _ *App, ts *[]Torrent) { *ts = nil }, true, 1},
+		"Radarr can't remove it": {func(env *fakeUpgradeEnv, _ *App, _ *[]Torrent) {
+			env.fail = map[string]int{"DELETE /api/v3/queue/1": http.StatusInternalServerError}
+		}, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, a, _ := slowDownload(t)
+			a.Config.DeleteRoots = []string{"/downloads"}
+			working := []Torrent{{Hash: "abc1", SavePath: "/downloads/torrents"}, {Hash: "abc2", SavePath: "/downloads/torrents"}}
+			torrents := slices.Clone(working)
+			a.Qbt = fakeTorrents(t, &torrents)
+			env.queue[0]["downloadId"] = "ABC1"
+			env.queue = append(env.queue, map[string]any{"id": 2, "movieId": 98, "downloadId": "ABC2", "sizeleft": 5000})
+			env.issues = nil
+			tc.breaks(env, a, &torrents)
+			a.SeerrUpgrades()
+			if tc.stays {
+				if env.movies[99] == nil || len(env.deleted) != 0 || len(env.queue) != 2 {
+					t.Fatalf("movies %v deleted %v queue %v, want nothing changed", env.movies, env.deleted, env.queue)
+				}
+				env.fail, torrents, a.Config.DryRun = nil, working, false
+				a.SeerrUpgrades()
+			}
+			if len(env.movies) != 0 || len(env.exclusions) != 1 || len(env.queue) != tc.left || env.queue[len(env.queue)-1]["id"] != 2 {
+				t.Errorf("movies %v exclusions %v queue %v, want the movie gone and %d download(s) left", env.movies, env.exclusions, env.queue, tc.left)
+			}
+		})
 	}
 }
 
