@@ -13,18 +13,27 @@ import (
 // better copy brings the watched episode back (CUR-181). So the episode waits for the import, and the new file is
 // deleted or archived instead.
 
-// downloadWaitMax is how long a download may go without progress before the episode no longer waits for it: an import
-// can stay stuck.
+// downloadWaitMax is how long a download may go without progress before nothing waits for it any longer: an import can
+// stay stuck.
 const downloadWaitMax = 3 * 24 * time.Hour
 
 // errDownloading keeps a queue entry without counting a failed attempt: Sonarr is downloading another copy.
 var errDownloading = errors.New("downloading another copy")
 
-// downloadWait is how far the downloads a queued episode waits for have come.
+// downloadWait is how far the downloads an episode or movie waits for have come.
 type downloadWait struct {
 	SizeLeft   float64   `json:"size_left"`   // bytes
 	ProgressAt time.Time `json:"progress_at"` // when SizeLeft was first seen or last changed
 	Overdue    bool      `json:"overdue,omitempty"`
+}
+
+// next is the record once left bytes are missing at now.
+func (w downloadWait) next(left float64, now time.Time) downloadWait {
+	if w.ProgressAt.IsZero() || left != w.SizeLeft { // first seen counts too, even with nothing left
+		return downloadWait{SizeLeft: left, ProgressAt: now}
+	}
+	w.Overdue = w.Overdue || now.Sub(w.ProgressAt) > downloadWaitMax
+	return w
 }
 
 // waitWhileDownloading returns errDownloading while Sonarr downloads something for one of the episodes, until that has
@@ -66,12 +75,7 @@ func (q *Queue) downloadProgress(it PendingItem, left float64, now time.Time) (b
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	cur := q.items[it.Key()]
-	before, after = cur.Download, cur.Download
-	if before.ProgressAt.IsZero() || left != before.SizeLeft { // first seen counts too, even with nothing left
-		after = downloadWait{SizeLeft: left, ProgressAt: now}
-	} else if now.Sub(before.ProgressAt) > downloadWaitMax {
-		after.Overdue = true
-	}
+	before, after = cur.Download, cur.Download.next(left, now)
 	if after != before {
 		cur.Download = after
 		q.items[it.Key()] = cur

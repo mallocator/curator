@@ -48,6 +48,8 @@ func TestArchiveMoviesMovesTaggedMovies(t *testing.T) {
 				t.Errorf("delete query %s", r.URL.RawQuery)
 			}
 			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v3/movie/"))
+		case r.URL.Path == "/api/v3/queue":
+			w.Write([]byte("{}"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -134,6 +136,8 @@ func TestArchiveMoviesFromJellyfinFavorites(t *testing.T) {
 			})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/movie/") && r.Method == http.MethodDelete:
 			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/api/v3/movie/"))
+		case r.URL.Path == "/api/v3/queue":
+			w.Write([]byte("{}"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -195,6 +199,8 @@ func retryApp(t *testing.T, failDeletes int) (a *App, gone func() bool) {
 			http.Error(w, "database is locked", http.StatusInternalServerError)
 		case r.Method == http.MethodDelete:
 			removed = true
+		case r.URL.Path == "/api/v3/queue":
+			w.Write([]byte("{}"))
 		case removed:
 			w.Write([]byte("[]"))
 		default:

@@ -17,7 +17,8 @@ import (
 // (Video/Movies, one flat folder) under the archive name (archive_names.go: "<Title> (<Year>) [labels]", continuing
 // the owner's series numbering), then the movie is deleted in Radarr with its download files and an import
 // exclusion, so no list adds it again. A movie that is playing, or while Jellyfin or Plex doesn't say what it plays,
-// waits for a later run, also while Plex can't list its library. A film that already has a version in the archive gets
+// waits for a later run, also while Plex can't list its library or Radarr is downloading another copy
+// (movie_downloads.go). A film that already has a version in the archive gets
 // its versions merged in Jellyfin once Jellyfin has scanned the new file.
 
 var subtitleExts = []string{".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt"}
@@ -386,6 +387,12 @@ func (a *App) archiveMovie(m radarrMovie, why string, playing func() (map[string
 		log.Printf("Archive: %s is playing, trying again later", name)
 		return nil
 	}
+	if waits, err := a.archiveWaitsForDownload(name, m.ID); err != nil {
+		log.Printf("Archive: %s: can't tell whether Radarr is downloading another copy, trying again later: %v", name, err)
+		return nil
+	} else if waits {
+		return nil
+	}
 	files, err := videoFiles(m.MovieFile.Path)
 	if err != nil {
 		log.Printf("Archive: %s: %v", name, err)
@@ -412,6 +419,11 @@ func (a *App) archiveMovie(m radarrMovie, why string, playing func() (map[string
 		log.Printf("Archive: %s copied, but it is playing, removing it later", name)
 		return nil
 	}
+	// What is left is stuck, or started during the copy, which is in the archive for good.
+	if err := a.removeMovieDownloads(name, m.ID); err != nil {
+		log.Printf("Archive: %s copied, but its download can't be removed, removing both later: %v", name, err)
+		return nil
+	}
 	if other { // before the removal: once the movie is out of Radarr, no later run would note it
 		l := a.mergeLog()
 		l.mu.Lock()
@@ -423,6 +435,7 @@ func (a *App) archiveMovie(m radarrMovie, why string, playing func() (map[string
 		log.Printf("Archive: %s copied, but removing it from Radarr failed: %v", name, err)
 		return nil
 	}
+	a.setMovieWait(m.ID, movieWait{})
 	log.Printf("Archive: moved %s (%s) to %s as %q (%d file(s)); removed from Radarr with an exclusion", name, why, a.Config.MovieArchiveDir, stem, len(files))
 	metrics.Inc("curator_actions_total", "action", "movie_archived")
 	return nil

@@ -19,6 +19,8 @@ import (
 //   - movies Radarr doesn't manage (the archive, manual downloads),
 //   - a movie that is playing when it comes due, or while Jellyfin or Plex doesn't say what it plays (retried on the
 //     next run).
+//
+// Another copy that Radarr is still downloading goes with the movie (removeMovieDownloads).
 
 // errPlaying keeps a queue entry without counting a failed attempt: the file is being played right now, or may be.
 var errPlaying = errors.New("playing right now")
@@ -118,6 +120,9 @@ func (a *App) applyMovie(it PendingItem) (bool, error) {
 	if err := a.deletable(path); err != nil {
 		log.Printf("%s: refusing to delete: %v", it, err)
 		return true, nil
+	}
+	if err := a.removeMovieDownloads(it.String(), m.ID); err != nil {
+		return false, err
 	}
 	if a.Config.DryRun {
 		log.Printf("[dry run] %s: would delete %s and remove the movie from Radarr with an exclusion", it, path)

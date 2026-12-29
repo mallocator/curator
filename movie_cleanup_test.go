@@ -21,6 +21,11 @@ type fakeRadarrMovies struct {
 	movies     []map[string]any
 	deleted    []string         // movie ids
 	collection []collectionFilm // what Radarr lists for any collection
+
+	queue        []queueItem // the downloads
+	queueStatus  int         // answer to the queue call; 0 works
+	removeStatus int         // answer to removing a download; 0 works
+	removed      []string    // queue ids
 }
 
 func movieApp(t *testing.T) (*App, *fakeRadarrMovies, string) {
@@ -50,6 +55,19 @@ func movieApp(t *testing.T) (*App, *fakeRadarrMovies, string) {
 			json.NewEncoder(w).Encode([]SonarrTag{{ID: 1, Label: "1-mallox"}, {ID: 2, Label: "2-alice"}, {ID: 9, Label: "archive"}})
 		case r.URL.Path == "/api/v3/movie" && r.Method == http.MethodGet:
 			json.NewEncoder(w).Encode(f.movies)
+		case r.URL.Path == "/api/v3/queue" && f.queueStatus != 0:
+			http.Error(w, "boom", f.queueStatus)
+		case r.URL.Path == "/api/v3/queue":
+			json.NewEncoder(w).Encode(map[string]any{"records": f.queue})
+		case strings.HasPrefix(r.URL.Path, "/api/v3/queue/") && r.Method == http.MethodDelete && f.removeStatus != 0:
+			http.Error(w, "boom", f.removeStatus)
+		case strings.HasPrefix(r.URL.Path, "/api/v3/queue/") && r.Method == http.MethodDelete:
+			if q := r.URL.Query(); q.Get("removeFromClient") != "true" || q.Get("blocklist") != "false" || q.Get("skipRedownload") != "true" {
+				t.Errorf("queue delete query %s", r.URL.RawQuery)
+			}
+			id := strings.TrimPrefix(r.URL.Path, "/api/v3/queue/")
+			f.removed = append(f.removed, id)
+			f.queue = slices.DeleteFunc(f.queue, func(q queueItem) bool { return fmt.Sprint(q.ID) == id })
 		case r.URL.Path == "/api/v3/collection":
 			json.NewEncoder(w).Encode([]map[string]any{{"movies": f.collection}})
 		case strings.HasPrefix(r.URL.Path, "/api/v3/movie/") && r.Method == http.MethodDelete:

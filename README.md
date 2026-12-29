@@ -89,6 +89,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      TMDB id (Jellyfin's `Provider_tmdb` with "send all properties", Plex guids), else by title (compared like show names) and year (the one in
      the title, `Runner (2001)`, if the server gives none). Queued movies
      count as watched for the upgrade search. The watched poll queues real movies only then.
+     Another copy Radarr is still downloading is removed from its queue and qBittorrent with the movie: without the
+     movie Radarr could never import it. A download saved outside `DELETE_ROOTS`, or that isn't in qBittorrent
+     (`QBT_URL`), is left alone (log `leaving its download`) and the movie goes. While Radarr or qBittorrent doesn't
+     answer, or the download can't be removed, the movie stays for the next check.
    - **Only the owner's viewing deletes** (`WATCHERS`): a file in a user's folder (`USER_FOLDERS`) is deleted only after
      that user watched it, and the grace period counts from their viewing; someone else's viewing keeps it (logged as
      `keeping … watched only by …`, metric `curator_actions_total{action="kept_not_owner"}`). An item
@@ -180,6 +184,11 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
    A movie also waits, neither copied nor deleted, while Plex, if configured, can't list its library: its name in a
    numbered series and the merge in Jellyfin depend on it (log `can't tell its series in Plex` or `can't tell whether
    Plex has it already`).
+   While Radarr is downloading another copy of the movie, such as a better one, the movie waits too: the archive gets
+   the new file after its import, or the present one when the download leaves Radarr's queue without an import. After
+   3 days without progress (log `no longer waiting for it`; kept across restarts in `ARCHIVE_WAIT_STATE_FILE`) the
+   present file is archived and the download removed as for watched movies (step 3). A download that starts during the
+   copy is removed the same way. When Radarr doesn't answer, the movie waits.
    Checked every `CHECK_INTERVAL`. A ♥ is matched to Radarr's movie by TMDB id. If Jellyfin has none for it, the file
    name counts, then title and year (a year only one side knows is ignored). If such a ♥ fits several movies, none of
    them is archived for it or deleted after watching: the log names the favourite (`could mean several movies in
@@ -337,6 +346,7 @@ configured, also feed their `/metrics` gauges.
 | `MOVIE_ARCHIVE_DIR`, `MOVIE_ARCHIVE_TAG` | , `archive` | Where Radarr movies tagged for the archive go (an empty folder setting disables it); the tag's case doesn't matter |
 | `MOVIE_ARCHIVE_HOST_PATH` | `/volume1/Video/Movies` | The movie archive as Jellyfin sees it (version merging) |
 | `MERGE_STATE_FILE` | `/data/merges.json` | Archived versions waiting for their merge in Jellyfin |
+| `ARCHIVE_WAIT_STATE_FILE` | `/data/archive-waits.json` | Movies for the archive waiting for a running download, and when it last made progress |
 | `JELLYFIN_URL`, `JELLYFIN_API_KEY` | | Jellyfin, needs both: the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Jellyfin doesn't answer, they wait), favourites and version merging for the movie archive (7), played marks for the upgrade search (10), the existing versions of a movie reported in Seerr (12), whether a `Video` from the webhook is an extra (1). The webhook works without them |
 | `JELLYFIN_ARCHIVE_USERS` | | Jellyfin favourites of these users archive a movie like the tag. If Jellyfin has no user with one of these names, the log names it; until that is fixed, watched movies without the tag stay (and stay queued) and no favourites are archived |
 | `MOVIE_DELETE_USERS` | | `USER_FOLDERS` keys whose watched movies are deleted after the grace period unless archived; empty disables. Needs `WATCHERS` |
@@ -352,7 +362,7 @@ configured, also feed their `/metrics` gauges.
 | `PLEX_URL`, `PLEX_COLLECTION_ROOT` | , `/volume1/Video` | Plex local API (no token from an allowed network): the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Plex doesn't answer, they wait), archive folder and movie names (3, 7), the collection rule (5: movie sections below `PLEX_COLLECTION_ROOT`). The webhook works without it |
 | `ARCHIVE_SHOWS`, `DELETE_SHOWS` | | Comma-separated show names for shows not in Sonarr, with the year if Sonarr has another show with that name: `One Piece (2023)` |
 | `SEARCH_DIRS` | the `USER_FOLDERS` folders | Where name-based rules look for files |
-| `QBT_URL`, `QBT_USER`, `QBT_PASS` | | Enables the torrent sweep; credentials optional on qBittorrent's auth whitelist |
+| `QBT_URL`, `QBT_USER`, `QBT_PASS` | | Enables the torrent sweep and removing the running downloads of a movie that leaves Radarr (steps 3, 7); credentials optional on qBittorrent's auth whitelist |
 | `QBT_CA_FILE` | | PEM certificate trusted for an `https` `QBT_URL` instead of the system roots, e.g. the WebUI's self-signed one (its names must include the URL's host). Not needed behind a certificate from a public CA |
 | `SWEEP_INTERVAL` | `15m` | `0` disables the sweep |
 | `SWEEP_ROOT` | `/downloads` | Only torrents saved below this path; must match qBittorrent's container path |
