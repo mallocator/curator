@@ -121,10 +121,11 @@ func releaseShowName(name string) string {
 	return trailingYear.ReplaceAllString(show, " ($1)")
 }
 
-// watchedShow is what tells the watched show from others with its name.
+// watchedShow is what tells the watched show from others with its name, and where Sonarr has it.
 type watchedShow struct {
-	Year   int  // 0 if not known
-	Shared bool // Sonarr or the name rules have another show with this name
+	Year     int  // 0 if not known
+	Shared   bool // Sonarr or the name rules have another show with this name
+	SeriesID int  // Sonarr's id, 0 if it doesn't have the show
 }
 
 // yearOnly matches what may follow the show name in a normalized name: a release year.
@@ -305,6 +306,7 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 // applyToFiles deletes, or moves to archiveDst(file) with its subtitles, the episode's videos found by release name in SEARCH_DIRS.
 // While one of them is playing, or may be, all wait for a later check. Samples are never archived; they are deleted with
 // the last of the episode's videos, and without one a sample stays when archiving.
+// Before a video goes, Sonarr stops monitoring its episodes (unmonitorNamed); while that fails, the video stays.
 // It returns errNotOwner if one stays because its owner hasn't watched it; the others are handled all the same.
 // A dry run logs what it would do and returns errDryRun, which keeps the item queued until DRY_RUN is off.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) (string, error)) error {
@@ -363,13 +365,16 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 				}
 				continue
 			}
-			if err := a.moveToArchive(it, f, dst, extra); err != nil {
+			if err := a.moveToArchive(it, show, f, dst, extra); err != nil {
 				return err
 			}
 		} else {
 			if a.Config.DryRun {
 				would = append(would, "would delete "+f)
 				continue
+			}
+			if err := a.unmonitorNamed(it, show, f); err != nil {
+				return err
 			}
 			var size int64
 			if st, err := os.Stat(f); err == nil {
@@ -394,12 +399,15 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 
 // moveToArchive copies the video f to dst and its subtitles next to it, then removes them and the samples from the
 // downloads. The video goes last: while it is there, the next check finds it and finishes a removal that failed.
-func (a *App) moveToArchive(it PendingItem, f, dst string, samples []string) error {
+func (a *App) moveToArchive(it PendingItem, show watchedShow, f, dst string, samples []string) error {
 	files, err := archiveEpisode(f, dst, 0)
 	if err != nil {
 		return fmt.Errorf("archiving to %s: %w", dst, err)
 	}
 	if err := a.waitWhilePlaying(it, f); err != nil { // the copy can take minutes: ask again
+		return err
+	}
+	if err := a.unmonitorNamed(it, show, f); err != nil {
 		return err
 	}
 	slices.Reverse(files)

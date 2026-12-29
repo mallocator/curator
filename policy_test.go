@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -87,7 +88,13 @@ func newFakeSonarr(t *testing.T, mediaDir string) (*fakeSonarr, *httptest.Server
 		case r.URL.Path == "/api/v3/episode":
 			var id int
 			fmt.Sscan(r.URL.Query().Get("seriesId"), &id)
-			enc.Encode(f.episodes[id])
+			eps := slices.Clone(f.episodes[id])
+			for i, e := range eps {
+				if monitored, ok := f.monitored[e.ID]; ok {
+					eps[i].Monitored = monitored
+				}
+			}
+			enc.Encode(eps)
 		case r.URL.Path == "/api/v3/episode/monitor" && r.Method == http.MethodPut:
 			f.calls = append(f.calls, "unmonitor")
 			time.Sleep(f.unmonitorDelay)

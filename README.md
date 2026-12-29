@@ -42,7 +42,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      A file that is already in an archive folder or in `PROTECTED_DIRS` stays as it is: not copied again, deleted or
      unmonitored (log `already in the archive`).
      If Sonarr has no file for the episode (downloaded by an RSS rule before the show moved to Sonarr), the tag of a monitored show applies to the file found by name, as below
-     (unmonitored shows, e.g. added by an import list, are left alone).
+     (unmonitored shows, e.g. added by an import list, are left alone). Before a file found by name goes, by tag or by the lists
+     below, curator unmonitors its episodes in Sonarr, all those the file name covers, and reads them back the same way;
+     while that fails, the file stays. An episode for which Sonarr has another file stays monitored.
    - Shows **not in Sonarr** (e.g. downloaded by qBittorrent RSS rules) can be listed in `ARCHIVE_SHOWS` or
      `DELETE_SHOWS`. Their file is found in `SEARCH_DIRS` by release name (`Show.Name.S14E10...`, `1x10`, `S21E1085`, or a year as the season: `S2009E05`, `2009x05`, also with a version, `S01E05v2`;
      a file with several episodes, `S14E01-E02`, `S14E01E02` or `S14E01-02`, goes once any of them is watched),

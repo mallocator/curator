@@ -90,6 +90,7 @@ func (a *App) apply(it PendingItem) (bool, error) {
 			return true, nil
 		})
 	}
+	show.SeriesID = series.ID
 	labels, err := a.Sonarr.TagLabels(series.Tags)
 	if err != nil {
 		return false, err

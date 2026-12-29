@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -45,6 +46,54 @@ func (u *unmonitoredEpisodes) all() map[int]time.Time {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return maps.Clone(u.at)
+}
+
+// unmonitorNamed unmonitors the episodes that lose their file when curator removes path, a video found by name: a
+// monitored episode without a file is downloaded again (CUR-177). An episode with another file in Sonarr stays
+// monitored. It does nothing for a show Sonarr doesn't have.
+func (a *App) unmonitorNamed(it PendingItem, show watchedShow, path string) error {
+	if show.SeriesID == 0 {
+		return nil
+	}
+	ids, err := a.monitoredInFile(show.SeriesID, path)
+	if err == nil && len(ids) > 0 {
+		err = a.Sonarr.Unmonitor(ids)
+	}
+	if err != nil {
+		return fmt.Errorf("keeping %s until Sonarr stops monitoring the episode: %w", path, err)
+	}
+	if len(ids) > 0 {
+		a.unmonitored.add(ids, a.now())
+		log.Printf("%s: unmonitored %d episode(s) of %s in Sonarr", it, len(ids), path)
+	}
+	return nil
+}
+
+// monitoredInFile returns the ids of the series' monitored episodes that the name of path covers and for which Sonarr
+// has no file, or path itself.
+func (a *App) monitoredInFile(seriesID int, path string) ([]int, error) {
+	_, season, first, last, _ := parseRelease(filepath.Base(path))
+	eps, err := a.Sonarr.SeasonEpisodes(seriesID, season)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int
+	for _, e := range eps {
+		if !e.Monitored || e.SeasonNumber != season || e.EpisodeNumber < first || e.EpisodeNumber > last {
+			continue
+		}
+		if e.HasFile && e.EpisodeFileID != 0 {
+			file, err := a.Sonarr.EpisodeFile(e.EpisodeFileID)
+			if err != nil {
+				return nil, err
+			}
+			if filepath.Clean(file.Path) != filepath.Clean(path) {
+				continue
+			}
+		}
+		ids = append(ids, e.ID)
+	}
+	return ids, nil
 }
 
 // CheckUnmonitored unmonitors the episodes again that Sonarr monitors again shortly after curator unmonitored them.

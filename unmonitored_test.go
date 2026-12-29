@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -98,5 +100,141 @@ func TestUpgradeSkipsJustUnmonitoredEpisode(t *testing.T) {
 	items, err := a.sonarrUpgradeItems(a.now())
 	if err != nil || len(items) != 2 || !items[0].Watched || items[1].Watched {
 		t.Fatalf("items %+v, error %v; want only the first skipped as watched", items, err)
+	}
+}
+
+// namedEpisodes is an app whose Sonarr monitors The Simpsons S38E05 to E07 without files (ids 105 to 107), and the
+// folder with the given downloads. rule is "tag" (Sonarr's delete tag), "archive tag", "DELETE_SHOWS" or "ARCHIVE_SHOWS".
+func namedEpisodes(t *testing.T, rule string, files ...string) (*App, *fakeSonarr, string) {
+	t.Helper()
+	a, fs := appWithSonarr(t)
+	dl := t.TempDir()
+	a.Config.SearchDirs = []string{dl}
+	switch rule {
+	case "archive tag":
+		fs.series[0]["tags"] = []int{8}
+	case "DELETE_SHOWS":
+		fs.series[0]["tags"] = []int{}
+		a.Config.DeleteShows = []string{"The Simpsons"}
+	case "ARCHIVE_SHOWS":
+		a.Config.ArchiveShows = []string{"The Simpsons"}
+	}
+	for n := 5; n <= 7; n++ {
+		fs.episodes[1] = append(fs.episodes[1], SonarrEpisode{ID: 100 + n, SeasonNumber: 38, EpisodeNumber: n, Monitored: true})
+	}
+	for _, f := range files {
+		writeTestFile(t, filepath.Join(dl, f), "x")
+	}
+	watch(a, "The Simpsons", 38, 5, 25*time.Hour)
+	return a, fs, dl
+}
+
+var namedRules = []string{"tag", "archive tag", "DELETE_SHOWS", "ARCHIVE_SHOWS"}
+
+// Sonarr has no file for the episode, so its file is found by name: once that is gone, Sonarr would download the
+// episode again if it still monitored it (CUR-177).
+func TestUnmonitorsEpisodeFoundByName(t *testing.T) {
+	for _, rule := range namedRules {
+		for _, tc := range []struct {
+			files []string
+			want  string
+		}{
+			{[]string{"The.Simpsons.S38E05.1080p.mkv"}, "[105]"},
+			{[]string{"The.Simpsons.S38E05.720p.mkv", "The.Simpsons.S38E05.1080p.mkv"}, "[105]"},
+			{[]string{"The.Simpsons.S38E05-E06.1080p.mkv"}, "[105 106]"},
+		} {
+			t.Run(fmt.Sprint(rule, " ", tc.files), func(t *testing.T) {
+				a, fs, dl := namedEpisodes(t, rule, tc.files...)
+				a.ProcessDue()
+				if left := filesBelow(t, dl); len(left) != 0 || len(a.Queue.Items()) != 0 {
+					t.Fatalf("files left %v, queue %+v", left, a.Queue.Items())
+				}
+				if got := fmt.Sprint(fs.unmonitor); got != tc.want {
+					t.Fatalf("unmonitored %s, want %s", got, tc.want)
+				}
+				refreshOverwrites(fs, 105)
+				a.CheckUnmonitored()
+				wantMonitored(t, fs, false, 105)
+			})
+		}
+	}
+}
+
+// While Sonarr doesn't answer the unmonitor call the file stays; a refusal uses an attempt.
+func TestFileFoundByNameStaysWhileUnmonitorFails(t *testing.T) {
+	for _, rule := range namedRules {
+		for status, attempts := range map[int]int{http.StatusServiceUnavailable: 0, http.StatusBadRequest: 1} {
+			t.Run(fmt.Sprint(rule, " ", status), func(t *testing.T) {
+				a, fs, dl := namedEpisodes(t, rule, "The.Simpsons.S38E05.1080p.mkv")
+				fs.unmonitorStatus = status
+				a.ProcessDue()
+				items := a.Queue.Items()
+				if len(filesBelow(t, dl)) != 1 || len(items) != 1 || items[0].Attempts != attempts {
+					t.Fatalf("files %v, queue %+v; want the file and %d attempts", filesBelow(t, dl), items, attempts)
+				}
+				if left := a.unmonitored.all(); len(left) != 0 {
+					t.Errorf("reads back %v, which it didn't unmonitor", left)
+				}
+				fs.unmonitorStatus = 0
+				a.ProcessDue()
+				if len(filesBelow(t, dl)) != 0 || len(a.Queue.Items()) != 0 {
+					t.Fatalf("Sonarr answers again: files %v, queue %+v", filesBelow(t, dl), a.Queue.Items())
+				}
+			})
+		}
+	}
+}
+
+// Without a removal the episode stays monitored.
+func TestKeptFileFoundByNameStaysMonitored(t *testing.T) {
+	const file = "The.Simpsons.S38E05.1080p.mkv"
+	for _, tc := range []struct {
+		name  string
+		files []string
+		setup func(t *testing.T, a *App, dl string)
+	}{
+		{"no file", nil, func(*testing.T, *App, string) {}},
+		{"dry run", []string{file}, func(_ *testing.T, a *App, _ string) { a.Config.DryRun = true }},
+		{"outside DELETE_ROOTS", []string{file}, func(t *testing.T, a *App, _ string) { a.Config.DeleteRoots = []string{t.TempDir()} }},
+		{"playing", []string{file}, func(t *testing.T, a *App, _ string) {
+			s := playingServers("/data/" + file)[0]
+			s.start(t, a, func() (int, string) { return http.StatusOK, s.playing })
+		}},
+		{"not watched by its owner", []string{file}, func(_ *testing.T, a *App, dl string) {
+			a.Config.UserFolders = map[string]string{"1-mallox": dl}
+			a.Config.Watchers = houseWatchers
+			watchBy(a, "Alice", "The Simpsons", 38, 5, 25*time.Hour)
+		}},
+	} {
+		for _, rule := range namedRules {
+			if tc.name == "not watched by its owner" && strings.Contains(strings.ToLower(rule), "archive") {
+				continue // archiving doesn't ask for the owner
+			}
+			t.Run(tc.name+", "+rule, func(t *testing.T) {
+				a, fs, dl := namedEpisodes(t, rule, tc.files...)
+				tc.setup(t, a, dl)
+				a.ProcessDue()
+				if left := filesBelow(t, dl); len(left) != len(tc.files) || len(fs.calls) != 0 {
+					t.Fatalf("files %v, changes in Sonarr %v; want %v and none", left, fs.calls, tc.files)
+				}
+			})
+		}
+	}
+}
+
+// Sonarr has files for the episodes of an untagged show that DELETE_SHOWS lists: those whose file goes are unmonitored,
+// one with another file stays monitored.
+func TestUnmonitorsEpisodeWhoseSonarrFileIsFoundByName(t *testing.T) {
+	const file = "The.Simpsons.S38E05-E06.1080p.mkv"
+	a, fs, dl := namedEpisodes(t, "DELETE_SHOWS", file)
+	fs.files[12] = SonarrEpisodeFile{ID: 12, Path: filepath.Join(dl, file)}
+	fs.files[13] = SonarrEpisodeFile{ID: 13, Path: "/downloads/tv/The Simpsons/S38E06.mkv"}
+	eps := fs.episodes[1]
+	for i, fileID := range map[int]int{1: 12, 2: 13} {
+		eps[i].HasFile, eps[i].EpisodeFileID = true, fileID
+	}
+	a.ProcessDue()
+	if left := filesBelow(t, dl); len(left) != 0 || fmt.Sprint(fs.unmonitor) != "[105]" {
+		t.Fatalf("files left %v, unmonitored %v; want only 105", left, fs.unmonitor)
 	}
 }

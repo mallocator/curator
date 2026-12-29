@@ -175,6 +175,12 @@ func (s *Sonarr) TagLabels(ids []int) ([]string, error) {
 	return labels, nil
 }
 
+func (s *Sonarr) SeasonEpisodes(seriesID, season int) ([]SonarrEpisode, error) {
+	var eps []SonarrEpisode
+	err := s.do("GET", fmt.Sprintf("/api/v3/episode?seriesId=%d&seasonNumber=%d", seriesID, season), nil, &eps)
+	return eps, err
+}
+
 func (s *Sonarr) FindEpisode(seriesID, season, episode int) (*SonarrEpisode, error) {
 	ep, _, err := s.FindEpisodeAndFileMates(seriesID, season, episode)
 	return ep, err
@@ -183,8 +189,8 @@ func (s *Sonarr) FindEpisode(seriesID, season, episode int) (*SonarrEpisode, err
 // FindEpisodeAndFileMates also returns the IDs of all episodes in the episode's file, its own included: a double
 // episode (S01E01-E02) is one file. Sonarr keeps a file's episodes within one season. Without a file there are none.
 func (s *Sonarr) FindEpisodeAndFileMates(seriesID, season, episode int) (*SonarrEpisode, []int, error) {
-	var eps []SonarrEpisode
-	if err := s.do("GET", fmt.Sprintf("/api/v3/episode?seriesId=%d&seasonNumber=%d", seriesID, season), nil, &eps); err != nil {
+	eps, err := s.SeasonEpisodes(seriesID, season)
+	if err != nil {
 		return nil, nil, err
 	}
 	i := slices.IndexFunc(eps, func(e SonarrEpisode) bool { return e.SeasonNumber == season && e.EpisodeNumber == episode })
