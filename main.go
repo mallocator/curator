@@ -72,6 +72,7 @@ type Config struct {
 	SimklTokenFile        string
 	SimklInterval         time.Duration // 0 disables the Simkl sync
 	SimklRulesFile        string        // movies the collection rule handled (it acts once per movie)
+	SimklBlocksFile       string        // titles the Simkl sync blocked in Seerr (simkl_blocks.go)
 	SeerrURL              string
 	SeerrAPIKey           string
 	SeerrUserID           int           // Seerr user the blocklist entries are attributed to
@@ -290,6 +291,7 @@ func loadConfig() (Config, error) {
 		SimklTokenFile:        getEnv("SIMKL_TOKEN_FILE", "/data/simkl.json"),
 		SimklInterval:         env.getDuration("SIMKL_INTERVAL", 6*time.Hour),
 		SimklRulesFile:        getEnv("SIMKL_RULES_FILE", "/data/simkl-rules.json"),
+		SimklBlocksFile:       getEnv("SIMKL_BLOCKS_FILE", "/data/simkl-blocks.json"),
 		SeerrURL:              strings.TrimRight(getEnv("SEERR_URL", ""), "/"),
 		SeerrAPIKey:           getEnv("SEERR_API_KEY", ""),
 		SeerrUserID:           env.getInt("SEERR_USER_ID", 1),

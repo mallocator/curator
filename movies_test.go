@@ -488,7 +488,7 @@ func TestMergeWaitsForTheNewVersion(t *testing.T) {
 
 // restart is the app after a restart: the same settings and servers, nothing in memory.
 func restart(a *App) *App {
-	return &App{Config: a.Config, Queue: a.Queue, Radarr: a.Radarr, Jellyfin: a.Jellyfin, Now: a.Now}
+	return &App{Config: a.Config, Queue: a.Queue, Sonarr: a.Sonarr, Radarr: a.Radarr, Jellyfin: a.Jellyfin, Simkl: a.Simkl, Seerr: a.Seerr, Now: a.Now}
 }
 
 func TestPendingMergeSurvivesRestart(t *testing.T) {

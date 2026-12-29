@@ -126,6 +126,10 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      Simkl lists anime seasons as separate titles that can share one TMDB ID: such a show is blocked only when all its
      listed seasons are dropped. Anime films neither block nor unblock anything, because Simkl gives some the film's
      TMDB ID and others the parent show's.
+   - A title curator blocked is unblocked once it is on no Simkl list any more. `SIMKL_BLOCKS_FILE` remembers which ones
+     those are; titles blocked by hand in Seerr, or by curator before it had the file (or after the file is lost), stay
+     blocked until they are requestable on a Simkl list again. When Simkl's answer has no titles or can't be read,
+     nothing is unblocked for this reason.
    - When Seerr doesn't answer a blocklist change or answers with an error of its own (5xx), the sync handles the other
      titles and the collection rule, and tries again 10 minutes later. A title Seerr refuses (4xx) waits for the next
      regular sync.
@@ -343,6 +347,7 @@ configured, also feed their `/metrics` gauges.
 | `SIMKL_CLIENT_ID`, `SIMKL_TOKEN_FILE` | , `/data/simkl.json` | Simkl app and token (`access_token`, `refresh_token`, `expires_in`, `obtained_at`) |
 | `SIMKL_INTERVAL` | `6h` | `0` disables the Simkl sync |
 | `SIMKL_RULES_FILE` | `/data/simkl-rules.json` | Movies the collection rule already handled (includes legacy cinema decisions) |
+| `SIMKL_BLOCKS_FILE` | `/data/simkl-blocks.json` | Titles the Simkl sync blocked in Seerr |
 | `SEERR_URL`, `SEERR_API_KEY`, `SEERR_USER_ID` | , , `1` | Seerr, needs both the URL and the key: the Simkl sync (step 5; blocklist entries are attributed to `SEERR_USER_ID`), the reset of orphaned TV records (9), Video issues for better movie versions and bad episodes (12) |
 | `PLEX_URL`, `PLEX_COLLECTION_ROOT` | , `/volume1/Video` | Plex local API (no token from an allowed network): the watched poll (step 1), the playing check before files are deleted, archived or upgraded (3, 7, 10; while Plex doesn't answer, they wait), archive folder and movie names (3, 7), the collection rule (5: movie sections below `PLEX_COLLECTION_ROOT`). The webhook works without it |
 | `ARCHIVE_SHOWS`, `DELETE_SHOWS` | | Comma-separated show names for shows not in Sonarr, with the year if Sonarr has another show with that name: `One Piece (2023)` |

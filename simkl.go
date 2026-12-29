@@ -18,7 +18,7 @@ import (
 
 // Simkl sync: dropped movies and dropped shows are hidden using Seerr's blocklist (it also refuses requests).
 // Shows being watched, on hold or completed stay requestable, so their next seasons can be requested; blocks
-// from the earlier policy are removed.
+// from the earlier policy are removed. A title curator blocked is unblocked once it is on no list (simkl_blocks.go).
 // Completed movies remain requestable, including ones watched in the cinema.
 // A watched mark is history, not an instruction to reject future downloads.
 // The collection rule still avoids automatic duplicates of movies already owned.
@@ -212,12 +212,13 @@ func (s *Seerr) Blocklist() (map[mediaKey]bool, error) {
 	}
 }
 
-func (s *Seerr) Block(k mediaKey, title string) error {
+// Block puts a title on the blocklist. It returns false when the title was on it already.
+func (s *Seerr) Block(k mediaKey, title string) (bool, error) {
 	code, err := s.do("POST", "/api/v1/blocklist", map[string]any{"tmdbId": k.TMDB, "mediaType": k.Type, "title": title, "user": s.UserID}, nil)
 	if code == http.StatusPreconditionFailed { // already blocklisted
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 // MovieAvailable reports whether Seerr knows the movie as available (Jellyfin library), with title and year.
@@ -289,18 +290,20 @@ func (a *App) SimklSync() bool {
 }
 
 // simklLists is what the Simkl lists ask for: titles to hide (with their names), wanted movies, and titles that must
-// stay requestable (completed movies and non-dropped shows must not retain legacy blocks).
+// stay requestable (completed movies and non-dropped shows must not retain legacy blocks). listed has every title on a
+// list, whatever its status.
 type simklLists struct {
 	hide        map[mediaKey]string
 	want        map[mediaKey]bool
 	requestable map[mediaKey]bool
+	listed      map[mediaKey]bool
 }
 
 // sortSimklItems sorts the Simkl items into hide, want and requestable; items without a TMDB ID are skipped.
 // Anime films are skipped too: their TMDB ID is the film's own or the parent show's, and nothing says which.
 // Anime seasons can share one TMDB ID: the show is hidden only when all its listed seasons are dropped.
 func sortSimklItems(all *simklAll) simklLists {
-	l := simklLists{hide: map[mediaKey]string{}, want: map[mediaKey]bool{}, requestable: map[mediaKey]bool{}}
+	l := simklLists{hide: map[mediaKey]string{}, want: map[mediaKey]bool{}, requestable: map[mediaKey]bool{}, listed: map[mediaKey]bool{}}
 	for _, it := range all.Movies {
 		if it.Movie == nil {
 			continue
@@ -310,6 +313,7 @@ func sortSimklItems(all *simklAll) simklLists {
 			continue
 		}
 		k := mediaKey{"movie", int(id)}
+		l.listed[k] = true
 		switch {
 		case hideMovies[it.Status]:
 			l.hide[k] = it.Movie.Title
@@ -328,7 +332,9 @@ func sortSimklItems(all *simklAll) simklLists {
 		if err != nil || id == 0 {
 			continue
 		}
-		if k := (mediaKey{"tv", int(id)}); hideShows[it.Status] {
+		k := mediaKey{"tv", int(id)}
+		l.listed[k] = true
+		if hideShows[it.Status] {
 			l.hide[k] = it.Show.Title
 		} else {
 			l.requestable[k] = true
@@ -340,10 +346,16 @@ func sortSimklItems(all *simklAll) simklLists {
 	return l
 }
 
-// syncSeerrBlocklist blocklists the titles to hide that Sonarr/Radarr don't manage and takes requestable titles off
-// the blocklist. It returns how many it added and removed, and how many changes failed because Seerr had an error or
-// didn't answer. Titles Seerr refuses (4xx) aren't in that count: a retry soon would be refused again.
+// syncSeerrBlocklist blocklists the titles to hide that Sonarr/Radarr don't manage. It takes requestable titles off the
+// blocklist, and the ones curator blocked that are on no Simkl list any more; when the lists have no titles at all,
+// something is wrong with the answer and those stay. It returns how many it added and removed, and how many changes
+// failed because Seerr had an error or didn't answer. Titles Seerr refuses (4xx) aren't in that count: a retry soon
+// would be refused again.
 func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]bool) (added, removed, unanswered int) {
+	blocks := a.simklBlocks()
+	if !a.Config.DryRun {
+		blocks.keepOnly(current)
+	}
 	for k, title := range l.hide {
 		if current[k] || managed[k] {
 			continue
@@ -352,21 +364,33 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 			log.Printf("[dry run] Simkl: would blocklist %s %q", k.Type, title)
 			continue
 		}
-		if err := a.Seerr.Block(k, title); err != nil {
+		// Recorded first and kept when Seerr doesn't answer: it may have blocked the title all the same. If it didn't,
+		// the next sync forgets the title.
+		blocks.add(k, title)
+		blocked, err := a.Seerr.Block(k, title)
+		if err != nil {
 			log.Printf("Simkl: blocklist %q: %v", title, err)
 			if !isRefusal(err) {
 				unanswered++
+				continue
 			}
+		}
+		if !blocked {
+			blocks.remove(k)
 			continue
 		}
 		added++
 	}
-	for k := range l.requestable {
-		if !current[k] {
-			continue
+	for k := range current {
+		reason := "requestable again"
+		if !l.requestable[k] {
+			if len(l.listed) == 0 || l.listed[k] || !blocks.has(k) {
+				continue
+			}
+			reason = "on no Simkl list any more"
 		}
 		if a.Config.DryRun {
-			log.Printf("[dry run] Simkl: would take %s %d off the blocklist (requestable again)", k.Type, k.TMDB)
+			log.Printf("[dry run] Simkl: would take %s %d off the blocklist (%s)", k.Type, k.TMDB, reason)
 			continue
 		}
 		if err := a.Seerr.Unblock(k); err != nil {
@@ -375,6 +399,9 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 				unanswered++
 			}
 			continue
+		}
+		if blocks.has(k) {
+			blocks.remove(k)
 		}
 		removed++
 	}

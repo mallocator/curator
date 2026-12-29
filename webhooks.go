@@ -36,6 +36,9 @@ type App struct {
 	groups       *groupStats // measured MB/min per release group (imports.go)
 	groupsOnce   sync.Once
 
+	simklBlocked     *simklBlocks // titles the Simkl sync blocked in Seerr (simkl_blocks.go)
+	simklBlockedOnce sync.Once
+
 	stalls     *stallClock // how long each torrent has gone without data (stalls.go)
 	stallsOnce sync.Once
 
