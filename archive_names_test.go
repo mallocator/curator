@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -235,6 +236,53 @@ func TestArchiveShowDir(t *testing.T) {
 	}
 	if d, err := a.archiveShowDir(root, &SonarrSeries{TvdbID: 0, Path: "Severance"}, false); err != nil || d != filepath.Join(root, "Severance") {
 		t.Errorf("new show: %s %v", d, err)
+	}
+}
+
+// Plex can list several folders for a show, also of two entries, in any order: the one in the archive counts.
+func TestArchiveShowDirWithSeveralPlexFolders(t *testing.T) {
+	const downloads, series = "/volume1/downloads/tv/", "/volume1/Video/Series/"
+	for _, tc := range []struct {
+		name    string
+		folders [][]string // per Plex entry of the show
+		want    string
+	}{
+		{"archive second", [][]string{{downloads + "Chappelle's Show", series + "Chapelle's Show"}}, "Chapelle's Show"},
+		{"archive in the second entry", [][]string{{downloads + "Chappelle's Show"}, {series + "Chapelle's Show"}}, "Chapelle's Show"},
+		{"download named like another show", [][]string{{downloads + "Other Show", series + "Chapelle's Show"}}, "Chapelle's Show"},
+		{"none in the archive", [][]string{{downloads + "Dave", series + "Gone"}}, "Chappelle's Show"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			os.Mkdir(filepath.Join(root, "Chapelle's Show"), 0755)
+			os.Mkdir(filepath.Join(root, "Other Show"), 0755)
+			plex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var items []map[string]any
+				for i, folders := range tc.folders {
+					key := strconv.Itoa(i)
+					if r.URL.Path == "/library/metadata/"+key {
+						var locs []map[string]string
+						for _, f := range folders {
+							locs = append(locs, map[string]string{"path": f})
+						}
+						items = []map[string]any{{"Location": locs}}
+						break
+					}
+					items = append(items, map[string]any{"ratingKey": key, "Guid": []map[string]string{{"id": "tvdb://75417"}}})
+				}
+				json.NewEncoder(w).Encode(map[string]any{"MediaContainer": map[string]any{
+					"Directory": []map[string]any{{"key": "6", "type": "show", "Location": []map[string]string{{"path": "/volume1/downloads/tv"}, {"path": "/volume1/Video/Series"}}}},
+					"Metadata":  items,
+				}})
+			}))
+			defer plex.Close()
+			a := newTestApp(t)
+			a.Plex = NewPlex(plex.URL, "/volume1/Video")
+			d, err := a.archiveShowDir(root, &SonarrSeries{TvdbID: 75417, Path: "/tv/Chappelle's Show"}, false)
+			if err != nil || d != filepath.Join(root, tc.want) {
+				t.Errorf("got %s %v, want %s", d, err, tc.want)
+			}
+		})
 	}
 }
 

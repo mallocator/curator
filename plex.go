@@ -96,12 +96,16 @@ func (p *Plex) sections(typ string) ([]plexSection, error) {
 	return slices.DeleteFunc(s.MediaContainer.Directory, func(d plexSection) bool { return d.Type != typ }), nil
 }
 
+func (p *Plex) belowRoot(path string) bool {
+	return path == p.Root || strings.HasPrefix(path, p.Root+"/")
+}
+
 // collectionSections returns the sections of a type with a folder below Root.
 func (p *Plex) collectionSections(typ string) ([]plexSection, error) {
 	secs, err := p.sections(typ)
 	return slices.DeleteFunc(secs, func(d plexSection) bool {
 		for _, l := range d.Location {
-			if l.Path == p.Root || strings.HasPrefix(l.Path, p.Root+"/") {
+			if p.belowRoot(l.Path) {
 				return false
 			}
 		}
@@ -109,12 +113,14 @@ func (p *Plex) collectionSections(typ string) ([]plexSection, error) {
 	}), err
 }
 
-// ShowFolder returns the folder (Plex's path) of the show with this TVDB id, or "" if Plex doesn't have it.
-func (p *Plex) ShowFolder(tvdbID int) (string, error) {
+// ShowFolders returns the folders (Plex's paths) of the show with this TVDB id, those below Root first: a section can
+// also contain a download folder.
+func (p *Plex) ShowFolders(tvdbID int) ([]string, error) {
 	secs, err := p.collectionSections("show")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	var below, outside []string
 	want := fmt.Sprintf("tvdb://%d", tvdbID)
 	for _, d := range secs {
 		var items struct {
@@ -123,7 +129,7 @@ func (p *Plex) ShowFolder(tvdbID int) (string, error) {
 			} `json:"MediaContainer"`
 		}
 		if err := p.get("/library/sections/"+d.Key+"/all?type=2&includeGuids=1", &items); err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, m := range items.MediaContainer.Metadata {
 			var guids []struct {
@@ -147,15 +153,21 @@ func (p *Plex) ShowFolder(tvdbID int) (string, error) {
 					} `json:"MediaContainer"`
 				}
 				if err := p.get("/library/metadata/"+key, &meta); err != nil {
-					return "", err
+					return nil, err
 				}
-				if md := meta.MediaContainer.Metadata; len(md) > 0 && len(md[0].Location) > 0 {
-					return md[0].Location[0].Path, nil
+				for _, md := range meta.MediaContainer.Metadata {
+					for _, l := range md.Location {
+						if p.belowRoot(l.Path) {
+							below = append(below, l.Path)
+						} else {
+							outside = append(outside, l.Path)
+						}
+					}
 				}
 			}
 		}
 	}
-	return "", nil
+	return append(below, outside...), nil
 }
 
 // CollectionFilms returns the files of the movies in the Plex collection named like the TMDB collection

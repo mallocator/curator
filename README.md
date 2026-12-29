@@ -31,7 +31,8 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
 3. **Then the show's rule applies:**
    - Shows managed by **Sonarr** use tags: `delete-after-watch` deletes the episode file through Sonarr;
      `archive` copies it into the show's folder in `ARCHIVE_DIR` first (`ANIME_ARCHIVE_DIR` for anime series): flat, no
-     season folders, Sonarr's quality suffix dropped; the folder is the one Plex already has for the show's TVDB id,
+     season folders, Sonarr's quality suffix dropped; the folder is the one Plex already has for the show's TVDB id
+     (of several, the first that exists in the archive, those below `PLEX_COLLECTION_ROOT` before others),
      else one with the same normalised name (and no other year), else Sonarr's folder name. Subtitle files next to the
      episode with its name (`<episode>.en.srt`) are archived too, under the archived episode's name (also for files found by name, below); a different file of
      that name in the archive is never overwritten: the copy fails and the episode stays (see "When it fails"). Both tags
