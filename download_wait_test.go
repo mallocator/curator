@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,4 +182,184 @@ func TestDryRunWithRunningDownload(t *testing.T) {
 	}
 	fs.queue = nil
 	wantHandledAfterDryRun(t, a, 1)
+}
+
+const namedFile = "The.Simpsons.S38E05.1080p.mkv"
+
+// namedDownloading is namedEpisodes while Sonarr downloads something for episodeID.
+func namedDownloading(t *testing.T, rule string, episodeID int, files ...string) (*App, *fakeSonarr, string) {
+	t.Helper()
+	a, fs, dl := namedEpisodes(t, rule, files...)
+	fs.queue = []queueItem{download(episodeID, 500)}
+	return a, fs, dl
+}
+
+// importEpisodes is Sonarr's import of its download as file 99, for the given Simpsons S38 episode ids.
+func importEpisodes(t *testing.T, fs *fakeSonarr, path string, ids ...int) {
+	t.Helper()
+	writeTestFile(t, path, "imported")
+	fs.files[99] = SonarrEpisodeFile{ID: 99, Path: path, Size: 8}
+	eps := fs.episodes[1]
+	for i := range eps {
+		if slices.Contains(ids, eps[i].ID) {
+			eps[i].HasFile, eps[i].EpisodeFileID = true, 99
+		}
+	}
+	fs.queue = nil
+}
+
+func wantArchived(t *testing.T, a *App, rule string, want map[string]string) {
+	t.Helper()
+	if !strings.Contains(strings.ToLower(rule), "archive") {
+		want = map[string]string{}
+	}
+	if err := os.MkdirAll(a.Config.ArchiveDir, 0o755); err != nil { // nothing archived: it may not be there
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range filesBelow(t, a.Config.ArchiveDir) {
+		data, err := os.ReadFile(filepath.Join(a.Config.ArchiveDir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[filepath.Base(f)] = string(data)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("archive %v, want %v", got, want)
+	}
+}
+
+// Sonarr has no file for the episode but downloads one: the file found by name waits, then both go (CUR-184).
+func TestFileFoundByNameWaitsForDownload(t *testing.T) {
+	const double = "The.Simpsons.S38E05-E06.1080p.mkv"
+	for _, rule := range namedRules {
+		for _, tc := range []struct {
+			name, file  string
+			downloading int
+			imported    []int             // nil: the download is gone without an import
+			archived    map[string]string // with an archive rule
+			unmonitored string
+		}{
+			{"imported", namedFile, 105, []int{105}, map[string]string{"S38E05.mkv": "imported"}, "[105]"},
+			{"double imported", double, 106, []int{105, 106}, map[string]string{"S38E05.mkv": "imported"}, "[105 106]"},
+			{"half imported", double, 105, []int{105}, map[string]string{"S38E05.mkv": "imported", double: "x"}, "[106 105]"},
+			{"gone", namedFile, 105, nil, map[string]string{namedFile: "x"}, "[105]"},
+		} {
+			for _, below := range []bool{false, true} { // whether SEARCH_DIRS has Sonarr's folder too
+				t.Run(fmt.Sprint(rule, ", ", tc.name, ", ", below), func(t *testing.T) {
+					a, fs, dl := namedDownloading(t, rule, tc.downloading, tc.file)
+					wantWaiting(t, a, fs)
+					if left := filesBelow(t, dl); len(left) != 1 {
+						t.Fatalf("files %v, want the one found by name", left)
+					}
+					restarted, err := LoadQueue(a.Queue.path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.Queue = restarted
+					fs.queue = nil
+					tv := t.TempDir()
+					if below {
+						tv = dl
+					}
+					deleted := "[]"
+					if tc.imported != nil {
+						importEpisodes(t, fs, filepath.Join(tv, "The Simpsons", "S38E05.mkv"), tc.imported...)
+						deleted = "[99]"
+					}
+					wantHandled(t, a, fs, deleted)
+					if left := append(filesBelow(t, dl), filesBelow(t, tv)...); len(left) != 0 {
+						t.Errorf("files left %v", left)
+					}
+					if got := fmt.Sprint(fs.unmonitor); got != tc.unmonitored {
+						t.Errorf("unmonitored %s, want %s", got, tc.unmonitored)
+					}
+					wantArchived(t, a, rule, tc.archived)
+				})
+			}
+		}
+		t.Run(rule+", no progress", func(t *testing.T) {
+			a, fs, dl := namedDownloading(t, rule, 105, namedFile)
+			now := time.Now()
+			a.Now = func() time.Time { return now }
+			wantWaiting(t, a, fs)
+			now = now.Add(downloadWaitMax + time.Minute)
+			wantHandled(t, a, fs, "[]")
+			if left := filesBelow(t, dl); len(left) != 0 {
+				t.Errorf("files left %v", left)
+			}
+			wantArchived(t, a, rule, map[string]string{namedFile: "x"})
+		})
+		t.Run(rule+", no answer", func(t *testing.T) {
+			a, fs, dl := namedDownloading(t, rule, 105, namedFile)
+			fs.queueStatus = http.StatusServiceUnavailable
+			wantWaiting(t, a, fs)
+			if left := filesBelow(t, dl); len(left) != 1 {
+				t.Errorf("files %v, want the one found by name", left)
+			}
+		})
+		t.Run(rule+", download for another episode", func(t *testing.T) {
+			a, fs, _ := namedDownloading(t, rule, 107, namedFile)
+			wantHandled(t, a, fs, "[]")
+		})
+	}
+}
+
+// When Sonarr's file can't be deleted yet, the next check goes on with it and doesn't archive a second copy.
+func TestImportedFileStaysUntilSonarrDeletesIt(t *testing.T) {
+	for _, rule := range namedRules {
+		t.Run(rule, func(t *testing.T) {
+			a, fs, dl := namedDownloading(t, rule, 105, namedFile)
+			wantWaiting(t, a, fs)
+			importEpisodes(t, fs, filepath.Join(t.TempDir(), "S38E05.mkv"), 105)
+			fs.deleteStatus = http.StatusServiceUnavailable
+			checkOften(a)
+			if q := a.Queue.Items(); len(q) != 1 || q[0].Attempts != 0 || len(filesBelow(t, dl)) != 0 {
+				t.Fatalf("queue %+v, files %v; want the item without attempts, no file", q, filesBelow(t, dl))
+			}
+			fs.deleteStatus = 0
+			wantHandled(t, a, fs, "[99]")
+			wantArchived(t, a, rule, map[string]string{"S38E05.mkv": "imported"})
+		})
+	}
+}
+
+// A dry run changes nothing, neither while the file found by name would wait nor after an import it waited for.
+func TestDryRunWithDownloadForFileFoundByName(t *testing.T) {
+	for _, rule := range namedRules {
+		t.Run(rule, func(t *testing.T) {
+			a, fs, dl := namedDownloading(t, rule, 105, namedFile)
+			unchanged := func(when string, files int) {
+				t.Helper()
+				a.Config.DryRun, a.dryRunLogged = true, nil
+				before, err := os.ReadFile(a.Queue.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantWaiting(t, a, fs)
+				if after, err := os.ReadFile(a.Queue.path); err != nil || string(after) != string(before) {
+					t.Errorf("%s: the dry run changed the queue file: %s %v", when, after, err)
+				}
+				if left := filesBelow(t, dl); len(left) != files {
+					t.Errorf("%s: files %v, want %d", when, left, files)
+				}
+				a.Config.DryRun = false
+			}
+			unchanged("downloading", 1)
+			wantWaiting(t, a, fs)
+			importEpisodes(t, fs, filepath.Join(dl, "tv", "S38E05.mkv"), 105)
+			unchanged("imported", 2)
+			wantHandled(t, a, fs, "[99]")
+		})
+	}
+}
+
+// A download that starts while the file found by name is copied to the archive holds its removal.
+func TestDownloadStartedDuringCopyHoldsFileFoundByName(t *testing.T) {
+	a, fs, dl := namedEpisodes(t, "archive tag", namedFile)
+	fs.onQueue = func() { fs.queue = []queueItem{download(105, 500)} } // after the first answer
+	a.ProcessDue()
+	if len(fs.calls) != 0 || len(a.Queue.Items()) != 1 || len(filesBelow(t, dl)) != 1 {
+		t.Fatalf("asked Sonarr for %v, queue %+v, files %v", fs.calls, a.Queue.Items(), filesBelow(t, dl))
+	}
 }

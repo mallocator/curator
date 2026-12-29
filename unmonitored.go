@@ -72,14 +72,21 @@ func (a *App) unmonitorNamed(it PendingItem, show watchedShow, path string) erro
 // monitoredInFile returns the ids of the series' monitored episodes that the name of path covers and for which Sonarr
 // has no file, or path itself.
 func (a *App) monitoredInFile(seriesID int, path string) ([]int, error) {
-	_, season, first, last, _ := parseRelease(filepath.Base(path))
+	_, season, _, _, _ := parseRelease(filepath.Base(path))
 	eps, err := a.Sonarr.SeasonEpisodes(seriesID, season)
 	if err != nil {
 		return nil, err
 	}
+	return a.onlyInFile(slices.DeleteFunc(eps, func(e SonarrEpisode) bool { return !e.Monitored }), path)
+}
+
+// onlyInFile returns the ids of the episodes that the name of path covers and for which Sonarr has no file, or path
+// itself.
+func (a *App) onlyInFile(eps []SonarrEpisode, path string) ([]int, error) {
+	_, season, first, last, _ := parseRelease(filepath.Base(path))
 	var ids []int
 	for _, e := range eps {
-		if !e.Monitored || e.SeasonNumber != season || e.EpisodeNumber < first || e.EpisodeNumber > last {
+		if e.SeasonNumber != season || e.EpisodeNumber < first || e.EpisodeNumber > last {
 			continue
 		}
 		if e.HasFile && e.EpisodeFileID != 0 {

@@ -25,6 +25,7 @@ type PendingItem struct {
 	Attempts  int          `json:"attempts,omitempty"`
 	Watchers  []Watcher    `json:"watchers,omitempty"` // who watched it, first viewing per account (owners.go); empty before v2.17
 	Download  downloadWait `json:"download,omitzero"`  // the download it waits for (download_wait.go)
+	Named     []int        `json:"named,omitempty"`    // Sonarr's ids of the episodes in the files found by name, once these waited for a download
 }
 
 // Watcher is one account's first viewing of a queued episode.

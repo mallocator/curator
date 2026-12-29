@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -108,7 +109,7 @@ func (a *App) apply(it PendingItem) (bool, error) {
 		return false, err
 	}
 	archiveDst := a.episodeArchiveDst(series, show.Shared)
-	if ep == nil || !ep.HasFile || ep.EpisodeFileID == 0 {
+	if ep == nil || !ep.HasFile || ep.EpisodeFileID == 0 || len(it.Named) > 0 {
 		return a.applyWithoutSonarrFile(it, show, series, action, archiveDst)
 	}
 	file, err := a.Sonarr.EpisodeFile(ep.EpisodeFileID)
@@ -169,10 +170,11 @@ func (a *App) episodeArchiveDst(series *SonarrSeries, shared bool) func(string) 
 // applyWithoutSonarrFile handles an episode Sonarr knows the show of but not the file: downloaded by a
 // qBittorrent RSS rule (before the show moved to Sonarr, or a show an import list added). ARCHIVE_SHOWS/DELETE_SHOWS
 // win; otherwise the tag of a show Sonarr monitors applies to the file found by name. Unmonitored shows (added by
-// an import list, tags never chosen) are left alone.
+// an import list, tags never chosen) are left alone. An item whose file found by name waited for a download (it.Named)
+// comes here also after the import, so the same rule handles both files.
 func (a *App) applyWithoutSonarrFile(it PendingItem, show watchedShow, series *SonarrSeries, action string, archiveDst func(string) (string, error)) (bool, error) {
 	return a.applyByNameElse(it, show, func() (bool, error) {
-		if !series.Monitored {
+		if !series.Monitored && len(it.Named) == 0 {
 			log.Printf("%s: no file in Sonarr and %s isn't monitored, keeping", it, series.Title)
 			return true, nil
 		}
@@ -192,7 +194,7 @@ func (a *App) applySonarrFile(it PendingItem, episodeIDs []int, file *SonarrEpis
 		if err := a.waitWhilePlaying(it, file.Path); err != nil {
 			return err
 		}
-		return a.waitWhileDownloading(it, episodeIDs)
+		return a.waitWhileDownloading(it, slices.Concat(episodeIDs, it.Named)) // one set per item: its progress is one number
 	}
 	if err := wait(); err != nil {
 		return false, err

@@ -74,7 +74,9 @@ Simkl/Seerr list sync. A single Go binary with no dependencies. Named plex-clean
      unmonitoring doesn't stop a running download, so the watched episode would come back. The new file is then deleted
      or archived. For a file with two episodes a download of either counts. When the download leaves Sonarr's queue
      without an import, or makes no progress for 3 days (log `no longer waiting for it`), the file that is there is
-     handled. This applies to files Sonarr tracks, not to those found by name.
+     handled. A file found by name waits too while Sonarr downloads its own copy of any episode the file name covers.
+     After the import both go, by the rule that applied before it (the lists win over the tag); when archiving, the
+     archive gets Sonarr's file, and the one found by name only if it has an episode Sonarr has no file for.
    - **An episode to be archived by its Sonarr tag** also waits while Plex, if configured, can't list its library:
      without the show's folder there it could end up in a second one. It is neither copied nor deleted, and the log
      says `can't tell the show's folder in Plex`.

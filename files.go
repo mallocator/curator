@@ -307,25 +307,45 @@ func (a *App) applyByName(it PendingItem, show watchedShow) (handled bool, err e
 // While one of them is playing, or may be, all wait for a later check. Samples are never archived; they are deleted with
 // the last of the episode's videos, and without one a sample stays when archiving.
 // Before a video goes, Sonarr stops monitoring its episodes (unmonitorNamed); while that fails, the video stays.
+// While Sonarr downloads a copy of an episode in them, they wait too; after the import Sonarr's file is handled the same
+// way, and when archiving it is the one that is kept (download_wait.go).
 // It returns errNotOwner if one stays because its owner hasn't watched it; the others are handled all the same.
 // A dry run logs what it would do and returns errDryRun, which keeps the item queued until DRY_RUN is off.
 func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, archiveDst func(string) (string, error)) error {
 	files, unclear := findEpisodeFiles(a.Config.SearchDirs, it, show)
-	if len(files) > 0 {
-		if err := a.waitWhilePlaying(it, files...); err != nil {
+	files, episodes, imported, err := a.namedInSonarr(it, show, files)
+	if err != nil {
+		return err
+	}
+	it.Named = episodes
+	if len(files)+len(imported) > 0 {
+		paths := slices.Clone(files)
+		for _, im := range imported {
+			paths = append(paths, im.file.Path)
+		}
+		if err := a.waitWhilePlaying(it, paths...); err != nil {
 			return err
 		}
+	}
+	if err := a.waitNamed(it); err != nil {
+		return err
 	}
 	for _, f := range unclear {
 		log.Printf("%s: keeping %s: it may be of another show with this name", it, f)
 	}
-	if len(files) == 0 && len(unclear) == 0 {
+	if len(files) == 0 && len(unclear) == 0 && len(imported) == 0 {
 		log.Printf("%s: no file found in %s (already moved or deleted?)", it, strings.Join(a.Config.SearchDirs, ", "))
 		return nil
 	}
 	var kept error
 	var samples []string
+	var would []string // logged after the loops: an error on a later file repeats the check
 	if action == "archive" {
+		if len(imported) > 0 {
+			if files, would, err = a.deleteImported(it, show, files); err != nil {
+				return err
+			}
+		}
 		files, samples = splitSamples(it, files)
 		if len(files) == 0 {
 			for _, f := range samples {
@@ -333,7 +353,6 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			}
 		}
 	}
-	var would []string // logged after the loop: an error on a later file repeats the check
 	for i, f := range files {
 		if err := a.deletable(f); err != nil {
 			log.Printf("%s: refusing to %s: %v", it, action, err)
@@ -376,25 +395,44 @@ func (a *App) applyToFiles(it PendingItem, show watchedShow, action string, arch
 			if err := a.unmonitorNamed(it, show, f); err != nil {
 				return err
 			}
-			var size int64
-			if st, err := os.Stat(f); err == nil {
-				size = st.Size()
-			}
-			if err := os.Remove(f); err != nil {
+			if err := deleteNamed(it, f); err != nil {
 				return err
 			}
-			log.Printf("%s: deleted %s", it, f)
-			metrics.Inc("curator_actions_total", "action", "file_deleted")
-			metrics.Add("curator_freed_bytes_total", float64(size))
+		}
+	}
+	dryRun := false
+	for _, im := range imported { // last: while one is there, the next check knows that the files above are second copies
+		switch err := a.applyImported(it, im, action, archiveDst); {
+		case errors.Is(err, errNotOwner):
+			kept = err
+		case errors.Is(err, errDryRun):
+			dryRun = true
+		case err != nil:
+			return err
 		}
 	}
 	for _, w := range would {
 		log.Printf("[dry run] %s: %s", it, w)
 	}
-	if len(would) > 0 {
+	if dryRun || len(would) > 0 {
 		return errDryRun // before errNotOwner: the files it would handle are handled once DRY_RUN is off
 	}
 	return kept
+}
+
+// deleteNamed deletes the video f, found by name.
+func deleteNamed(it PendingItem, f string) error {
+	var size int64
+	if st, err := os.Stat(f); err == nil {
+		size = st.Size()
+	}
+	if err := os.Remove(f); err != nil {
+		return err
+	}
+	log.Printf("%s: deleted %s", it, f)
+	metrics.Inc("curator_actions_total", "action", "file_deleted")
+	metrics.Add("curator_freed_bytes_total", float64(size))
+	return nil
 }
 
 // moveToArchive copies the video f to dst and its subtitles next to it, then removes them and the samples from the
@@ -405,6 +443,9 @@ func (a *App) moveToArchive(it PendingItem, show watchedShow, f, dst string, sam
 		return fmt.Errorf("archiving to %s: %w", dst, err)
 	}
 	if err := a.waitWhilePlaying(it, f); err != nil { // the copy can take minutes: ask again
+		return err
+	}
+	if err := a.waitNamed(it); err != nil {
 		return err
 	}
 	if err := a.unmonitorNamed(it, show, f); err != nil {
