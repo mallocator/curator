@@ -384,7 +384,9 @@ func (a *App) syncSeerrBlocklist(l simklLists, current, managed map[mediaKey]boo
 // applyCollectionRule excludes and unmonitors movies already in the collection, once per movie. It returns how many
 // of each. When Radarr's exclusions or the rule memory can't be read it changes nothing: without them it can't tell
 // what the owner changed back. When the memory can't be saved it stops before the next movie. When Plex or Seerr can't
-// say which movies are there, it handles the ones it could check and returns an error.
+// say which movies are there, it handles the ones it could check and returns an error. It also returns one when Radarr
+// had an error or didn't answer a change, after trying the other movies. A movie Radarr refuses (4xx) is only logged: a
+// retry soon would be refused again.
 func (a *App) applyCollectionRule(want map[mediaKey]bool, radarrMovies []map[string]any) (excluded, unmonitored int, err error) {
 	if a.Radarr == nil {
 		return 0, 0, nil
@@ -404,11 +406,17 @@ func (a *App) applyCollectionRule(want map[mediaKey]bool, radarrMovies []map[str
 		return 0, 0, err
 	}
 	haveCopy, wanted, lookupErr := a.ownedMovies(want)
-	excluded, err = a.excludeOwnedMovies(wanted, isExcluded, mem)
+	excluded, unanswered, err := a.excludeOwnedMovies(wanted, isExcluded, mem)
 	if err == nil {
-		unmonitored, err = a.unmonitorOwnedMovies(radarrMovies, haveCopy, mem)
+		var n int
+		unmonitored, n, err = a.unmonitorOwnedMovies(radarrMovies, haveCopy, mem)
+		unanswered += n
 	}
-	return excluded, unmonitored, errors.Join(lookupErr, err)
+	var changeErr error
+	if unanswered > 0 {
+		changeErr = fmt.Errorf("%d changes in Radarr failed", unanswered)
+	}
+	return excluded, unmonitored, errors.Join(lookupErr, changeErr, err)
 }
 
 // ownedMovie is a wanted movie in the collection, as Seerr names it.
@@ -465,9 +473,8 @@ func (a *App) ownedMovies(want map[mediaKey]bool) (haveCopy map[int]bool, wanted
 }
 
 // excludeOwnedMovies applies the collection rule's first half: wanted movies that are already in the library get a
-// Radarr exclusion, once per movie. It returns how many it excluded.
-func (a *App) excludeOwnedMovies(wanted []ownedMovie, isExcluded map[int]bool, mem *ruleMemory) (int, error) {
-	excluded := 0
+// Radarr exclusion, once per movie. It returns how many it excluded, and how many failed because Radarr was down.
+func (a *App) excludeOwnedMovies(wanted []ownedMovie, isExcluded map[int]bool, mem *ruleMemory) (excluded, unanswered int, err error) {
 	for _, m := range wanted {
 		if isExcluded[m.TMDB] || mem.Excluded[m.TMDB] != "" {
 			continue // excluded already, or the owner removed the exclusion: leave it
@@ -477,24 +484,27 @@ func (a *App) excludeOwnedMovies(wanted []ownedMovie, isExcluded map[int]bool, m
 			continue
 		}
 		if err := mem.claim(mem.Excluded, m.TMDB, "collection"); err != nil {
-			return excluded, err
+			return excluded, unanswered, err
 		}
 		if err := a.Radarr.do("POST", "/api/v3/exclusions", map[string]any{"tmdbId": m.TMDB, "movieTitle": m.Title, "movieYear": m.Year}, nil); err != nil {
 			log.Printf("Simkl: exclude %q: %v", m.Title, err)
 			mem.release(mem.Excluded, m.TMDB)
+			if errors.Is(err, errOutage) {
+				unanswered++
+			}
 			continue
 		}
 		log.Printf("Simkl: excluded %q in Radarr (on the watchlist, but already in the collection)", m.Title)
 		excluded++
 	}
-	return excluded, nil
+	return excluded, unanswered, nil
 }
 
 // unmonitorOwnedMovies applies the collection rule's second half: monitored Radarr movies without a file that are
-// already in the collection get unmonitored, once per movie. It returns how many it unmonitored.
-func (a *App) unmonitorOwnedMovies(radarrMovies []map[string]any, haveCopy map[int]bool, mem *ruleMemory) (int, error) {
+// already in the collection get unmonitored, once per movie. It returns how many it unmonitored, and how many failed
+// because Radarr was down.
+func (a *App) unmonitorOwnedMovies(radarrMovies []map[string]any, haveCopy map[int]bool, mem *ruleMemory) (unmonitored, unanswered int, err error) {
 	const reason = "already in the collection"
-	unmonitored := 0
 	for _, m := range radarrMovies {
 		tmdb := toInts([]any{m["tmdbId"]})
 		if len(tmdb) == 0 || m["monitored"] != true || m["hasFile"] == true || mem.Unmonitored[tmdb[0]] != "" {
@@ -509,19 +519,22 @@ func (a *App) unmonitorOwnedMovies(radarrMovies []map[string]any, haveCopy map[i
 			continue
 		}
 		if err := mem.claim(mem.Unmonitored, tmdb[0], reason); err != nil {
-			return unmonitored, err
+			return unmonitored, unanswered, err
 		}
 		m["monitored"] = false
 		id := toInts([]any{m["id"]})[0]
 		if err := a.Radarr.do("PUT", fmt.Sprintf("/api/v3/movie/%d", id), m, nil); err != nil {
 			log.Printf("Simkl: unmonitor %q: %v", title, err)
 			mem.release(mem.Unmonitored, tmdb[0])
+			if errors.Is(err, errOutage) {
+				unanswered++
+			}
 			continue
 		}
 		log.Printf("Simkl: unmonitored %q in Radarr (%s)", title, reason)
 		unmonitored++
 	}
-	return unmonitored, nil
+	return unmonitored, unanswered, nil
 }
 
 // managedMedia returns the titles Sonarr/Radarr manage and Radarr's movies (raw, for updates).

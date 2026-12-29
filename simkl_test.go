@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -69,6 +70,7 @@ func newFakeSimkl(t *testing.T) (*fakeSimkl, *httptest.Server) {
 
 // fakeServices plays Seerr, Sonarr and Radarr on one server.
 type fakeServices struct {
+	available  []string // TMDB IDs of the movies in the Jellyfin library
 	mu         sync.Mutex
 	blocklist  map[string]bool // "movie:101"
 	posted     []string
@@ -78,7 +80,7 @@ type fakeServices struct {
 }
 
 func newFakeServices(t *testing.T) (*fakeServices, *httptest.Server) {
-	f := &fakeServices{blocklist: map[string]bool{"tv:202": true, "movie:104": true, "movie:101": true, "movie:103": true}, moviePuts: map[string]map[string]any{}}
+	f := &fakeServices{available: []string{"105"}, blocklist: map[string]bool{"tv:202": true, "movie:104": true, "movie:101": true, "movie:103": true}, moviePuts: map[string]map[string]any{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -108,8 +110,8 @@ func newFakeServices(t *testing.T) (*fakeServices, *httptest.Server) {
 			json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
 		case strings.HasPrefix(p, "/api/v1/movie/"):
 			status := 0
-			if p == "/api/v1/movie/105" {
-				status = 5 // available in the Jellyfin library
+			if slices.Contains(f.available, strings.TrimPrefix(p, "/api/v1/movie/")) {
+				status = 5
 			}
 			json.NewEncoder(w).Encode(map[string]any{"title": "T" + strings.TrimPrefix(p, "/api/v1/movie/"), "releaseDate": "2020-01-01",
 				"mediaInfo": map[string]any{"status": status}})
@@ -366,19 +368,46 @@ func blockSave(t *testing.T, _ *App, path string) {
 	}
 }
 
+// Movies 105 and 106 are in the collection and wait in Radarr. Radarr answers the reads, but not the first exclusion
+// (POST), the first unmonitoring (PUT) or any change.
 func TestSimklCollectionRuleRetriesWhatRadarrRefused(t *testing.T) {
-	a, _, fsvc, _ := simklApp(t, time.Now())
-	a.Config.SimklRulesFile = filepath.Join(t.TempDir(), "rules.json")
-	radarr := a.Radarr
-	failRadarr(t, a, func(r *http.Request) bool { return r.Method != http.MethodGet })
-	a.SimklSync()
-	if len(fsvc.moviePuts)+len(fsvc.exclusions) != 0 {
-		t.Fatalf("refused changes got through: puts %v exclusions %v", fsvc.moviePuts, fsvc.exclusions)
+	first := func(method string) func(*http.Request) bool {
+		var seen atomic.Int32
+		return func(r *http.Request) bool { return r.Method == method && seen.Add(1) == 1 }
 	}
-	a.Radarr = radarr
-	a.SimklSync()
-	if len(fsvc.moviePuts) != 1 || len(fsvc.exclusions) != 1 {
-		t.Errorf("refused movies not retried: puts %v exclusions %v", fsvc.moviePuts, fsvc.exclusions)
+	all := func(r *http.Request) bool { return r.Method != http.MethodGet }
+	for name, tc := range map[string]struct {
+		fails                 func(*http.Request) bool
+		code                  int // 0: no answer
+		exclusions, moviePuts int
+		done                  bool // SimklSync's answer; false: retry soon
+	}{
+		"exclusion, Radarr down":   {first("POST"), 503, 1, 2, false},
+		"exclusion, no answer":     {first("POST"), 0, 1, 2, false},
+		"exclusion, movie refused": {first("POST"), 400, 1, 2, true},
+		"unmonitor, Radarr down":   {first("PUT"), 503, 2, 1, false},
+		"unmonitor, no answer":     {first("PUT"), 0, 2, 1, false},
+		"unmonitor, movie refused": {first("PUT"), 404, 2, 1, true},
+		"all changes, Radarr down": {all, 503, 0, 0, false},
+		"all changes, all refused": {all, 400, 0, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, fsvc, _ := simklApp(t, time.Now())
+			fsvc.available = append(fsvc.available, "106")
+			a.Config.SimklRulesFile = filepath.Join(t.TempDir(), "rules.json")
+			radarr := a.Radarr
+			a.Radarr = NewArr(failingProxy(t, radarr.BaseURL, tc.code, tc.fails), "k")
+			if done := a.SimklSync(); done != tc.done {
+				t.Errorf("SimklSync returned %v, want %v", done, tc.done)
+			}
+			if len(fsvc.exclusions) != tc.exclusions || len(fsvc.moviePuts) != tc.moviePuts {
+				t.Errorf("exclusions %v, puts %v, want %d and %d", fsvc.exclusions, fsvc.moviePuts, tc.exclusions, tc.moviePuts)
+			}
+			a.Radarr = radarr
+			if !a.SimklSync() || len(fsvc.exclusions) != 2 || len(fsvc.moviePuts) != 2 {
+				t.Errorf("next sync: exclusions %v, puts %v, want 2 of each", fsvc.exclusions, fsvc.moviePuts)
+			}
+		})
 	}
 }
 
